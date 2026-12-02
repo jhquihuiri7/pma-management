@@ -7,6 +7,7 @@ import {
   apiErrorFromResponse,
   apiFetch,
   assertQueuedInvitationReceipt,
+  auth,
   requireOkReceipt,
   requirePersistedAsset,
   requirePersistedEntity,
@@ -127,6 +128,30 @@ test("login, refresh y logout nunca disparan la renovación en bucle", async () 
     } finally {
       globalThis.fetch = originalFetch;
     }
+  }
+});
+
+test("el login acepta todas las apps y rechaza las desconocidas", async () => {
+  // La lista escrita a mano se quedó sin simat ni coe_reporte: la API respondía
+  // 200 y dejaba la cookie, pero el formulario daba la sesión por inválida y el
+  // usuario se quedaba en /login hasta recargar.
+  const originalFetch = globalThis.fetch;
+  const respondWith = (apps: string[]) => {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      user: { id: "u1", email: "a@b.c", name: "A", role: "VIEWER", adminId: "ad1", apps },
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  try {
+    respondWith(["pma", "simat", "coe_reporte", "protocolo_limpieza"]);
+    const ok = await auth.login("a@b.c", "x");
+    assert.deepEqual(ok.user.apps, ["pma", "simat", "coe_reporte", "protocolo_limpieza"]);
+
+    respondWith(["pma", "no_existe"]);
+    await assert.rejects(auth.login("a@b.c", "x"), (error: unknown) =>
+      error instanceof ApiError && error.kind === "invalid_response");
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 

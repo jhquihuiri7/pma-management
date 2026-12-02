@@ -6,6 +6,10 @@
  * legacy callsites that need a raw Response; new code should prefer `api`.
  */
 
+import type { AppKey } from "@pma/types";
+
+import { APP_HOME } from "./app-homes";
+
 const isServer = typeof window === "undefined";
 const BASE_URL = isServer
   ? (process.env.API_BASE_URL ?? "http://localhost:4000")
@@ -416,6 +420,16 @@ export const api = {
     request<T>(path, { ...opts, method: "POST", body: form }),
 };
 
+/**
+ * APP_HOME is typed as Record<AppKey, …>, so it always lists every app. A
+ * hand-written list here fell behind twice (simat, coe_reporte): the login
+ * answered 200 and set the cookies, but the form rejected the session as
+ * invalid, so the user stayed on /login until a reload let the middleware in.
+ */
+function isAppKey(app: string): app is AppKey {
+  return Object.prototype.hasOwnProperty.call(APP_HOME, app);
+}
+
 export const auth = {
   login: async (email: string, password: string) => {
     const response = await api.post<{ user: { id: string; email: string; name: string; role: string; adminId: string; apps: string[] } }>(
@@ -429,7 +443,7 @@ export const auth = {
       !response.user.adminId ||
       !["ADMIN", "REPORTER", "VIEWER"].includes(response.user.role) ||
       !Array.isArray(response.user.apps) ||
-      response.user.apps.some((app) => !["pma", "rgdp", "geo", "previene", "pg2030", "plan_familiar", "riesgos", "protocolo_limpieza"].includes(app))
+      response.user.apps.some((app) => !isAppKey(app))
     ) {
       throw new ApiError(200, "El servidor devolvió una sesión inválida", response, "invalid_response");
     }
@@ -456,6 +470,6 @@ export const auth = {
     name: string;
     role: "ADMIN" | "REPORTER" | "VIEWER";
     adminId: string;
-    apps: Array<"pma" | "rgdp" | "geo" | "previene" | "pg2030" | "plan_familiar" | "riesgos" | "protocolo_limpieza">;
+    apps: AppKey[];
   } }>("/auth/me"),
 };

@@ -1,13 +1,13 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { useRouter, useSearchParams } from "next/navigation"
+import { useSearchParams } from "next/navigation"
 import { Eye, EyeOff, Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { ApiError } from "@/lib/api-client"
-import { useAuth } from "@/lib/auth-context"
+import { useAuth, type AuthUser } from "@/lib/auth-context"
 import { safeInternalRedirect } from "@/lib/safe-internal-redirect"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -20,19 +20,52 @@ import {
 import { Input } from "@/components/ui/input"
 import { APP_HOME } from "@/lib/app-homes"
 
+/** Where a signed-in user goes from /login: `next`, their only app, or the selector. */
+function destinationFor(user: AuthUser, nextParam: string | null): string {
+  const next = safeInternalRedirect(nextParam, window.location.origin)
+  if (next) return next
+  // Each app's own home: not all of them live at /<app>/dashboard.
+  if (user.apps.length === 1) return APP_HOME[user.apps[0]] ?? "/select-app"
+  return "/select-app"
+}
+
 export function LoginForm({
   className,
   ...props
 }: React.ComponentProps<"form">) {
-  const router = useRouter()
   const params = useSearchParams()
-  const { login } = useAuth()
+  const { login, user, status } = useAuth()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(false)
   const submittingRef = useRef(false)
+  const leavingRef = useRef(false)
+  // Until React hydrates, a click submits the bare <form> natively (GET
+  // /login?) and the page just reloads: on a slow link that looked like a
+  // login that did nothing.
+  const [hydrated, setHydrated] = useState(false)
+  useEffect(() => setHydrated(true), [])
+
+  // Leave with a full page load, never router.push. The client router keeps
+  // the middleware's redirect to /login for every protected page it touched
+  // without the access cookie (e.g. after the 15-minute cookie expired), and
+  // router.push replays that redirect: the login answered 200 but the user
+  // stayed here until a manual reload. A full load also starts the app with a
+  // fresh AuthProvider instead of a half-updated one.
+  //
+  // This also covers arriving here with a session that is still valid (the
+  // refresh cookie renewed it in AuthProvider): the middleware no longer
+  // bounces /login itself, because a stale access cookie the API rejects made
+  // /login ⇄ /select-app loop on "Cargando...".
+  const nextParam = params.get("next")
+  useEffect(() => {
+    if (status !== "authenticated" || !user || leavingRef.current) return
+    leavingRef.current = true
+    setLoading(true)
+    window.location.replace(destinationFor(user, nextParam))
+  }, [status, user, nextParam])
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -42,17 +75,11 @@ export function LoginForm({
     setError("")
     setLoading(true)
     try {
-      const user = await login(email, password)
-      const next = safeInternalRedirect(params.get("next"), window.location.origin)
-      if (next) {
-        router.push(next)
-      } else if (user.apps.length === 1) {
-        // Each app's own home: not all of them live at /<app>/dashboard.
-        router.push(APP_HOME[user.apps[0]] ?? "/select-app")
-      } else {
-        router.push("/select-app")
-      }
+      // On success the effect above navigates away; keep the spinner on.
+      await login(email, password)
     } catch (err) {
+      submittingRef.current = false
+      setLoading(false)
       if (err instanceof ApiError && err.status === 401) {
         const message = err.message.toLowerCase().includes("password not set")
           ? "Tu contraseña aún no está configurada. Revisa tu correo de invitación."
@@ -64,9 +91,6 @@ export function LoginForm({
 
       const message = err instanceof ApiError ? err.message : "Error al iniciar sesión"
       setError(message)
-    } finally {
-      submittingRef.current = false
-      setLoading(false)
     }
   }
 
@@ -133,7 +157,7 @@ export function LoginForm({
         </Field>
         {error && <FieldError>{error}</FieldError>}
         <Field>
-          <Button type="submit" disabled={loading} aria-busy={loading}>
+          <Button type="submit" disabled={loading || !hydrated} aria-busy={loading}>
             {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             {loading ? "Iniciando sesión..." : "Iniciar sesión"}
           </Button>

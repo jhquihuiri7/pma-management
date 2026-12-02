@@ -15,7 +15,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={cn("font-sans")}>
+    <html lang="es" className={cn("font-sans")}>
       <body className="antialiased">
         <AuthProvider>
           {children}
