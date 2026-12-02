@@ -351,6 +351,20 @@
       "when": 1793277600000,
       "tag": "0049_coe_reporte_module",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1793277601000,
+      "tag": "0050_observatorio_module",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1793277602000,
+      "tag": "0051_observatorio_catalogo",
+      "breakpoints": true
     }
   ]
 }
