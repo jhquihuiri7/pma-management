@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Leaf, Shield, LogOut, Map, Users, Siren, Target, Home, LifeBuoy, CloudRain, ClipboardCheck } from "lucide-react";
+import { Leaf, Shield, LogOut, Map, Users, Siren, Target, Home, LifeBuoy, CloudRain, ClipboardCheck, LineChart } from "lucide-react";
 import { IconoLluvia } from "@/components/protocolo-limpieza/IconoLluvia";
 import { useAuth } from "@/lib/auth-context";
 import { APP_HOME } from "@/lib/app-homes";
@@ -109,6 +109,16 @@ const SUBSYSTEM_APPS = [
     color: "text-cyan-800",
     border: "border-cyan-200 hover:border-cyan-400",
     bg: "hover:bg-cyan-50",
+  },
+  {
+    key: "observatorio",
+    label: "Observatorio Territorial",
+    description: "Indicadores de Galápagos por temática, cantón y parroquia, con sus fuentes y su calidad.",
+    href: APP_HOME.observatorio,
+    icon: LineChart,
+    color: "text-indigo-700",
+    border: "border-indigo-200 hover:border-indigo-400",
+    bg: "hover:bg-indigo-50",
   },
 ] as const;
 

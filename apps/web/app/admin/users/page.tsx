@@ -34,7 +34,7 @@ import { Plus, Trash2, Send, Pencil, X } from "lucide-react";
 import { toast } from "sonner";
 import { User, type Pg2030Institucion } from "@/types";
 
-type AppKey = "pma" | "rgdp" | "geo" | "previene" | "pg2030" | "plan_familiar" | "riesgos" | "protocolo_limpieza" | "simat" | "coe_reporte";
+type AppKey = "pma" | "rgdp" | "geo" | "previene" | "pg2030" | "plan_familiar" | "riesgos" | "protocolo_limpieza" | "simat" | "coe_reporte" | "observatorio";
 
 const APP_LABELS: Record<AppKey, string> = {
   pma: "PMA",
@@ -47,9 +47,10 @@ const APP_LABELS: Record<AppKey, string> = {
   protocolo_limpieza: "Gestión de residuos",
   simat: "Monitoreo Hidrometeorológico",
   coe_reporte: "Reporte territorial COE",
+  observatorio: "Observatorio Territorial",
 };
 
-const ALL_APPS: AppKey[] = ["pma", "rgdp", "geo", "previene", "pg2030", "plan_familiar", "riesgos", "protocolo_limpieza", "simat", "coe_reporte"];
+const ALL_APPS: AppKey[] = ["pma", "rgdp", "geo", "previene", "pg2030", "plan_familiar", "riesgos", "protocolo_limpieza", "simat", "coe_reporte", "observatorio"];
 
 const emptyForm = {
   name: "",

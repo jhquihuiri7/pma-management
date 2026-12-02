@@ -275,6 +275,32 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Observatorio Territorial de Galápagos: ETL en Python (pandas). Toma de la
+  # cola las cargas que se suben desde la web (tabla obs_cargas), lee el archivo
+  # original del NAS, lo limpia y valida, escribe valores e incidencias y, cuando
+  # un administrador publica algo, recalcula los indicadores derivados. No
+  # expone puertos; solo habla con Postgres y lee/escribe en el NAS.
+  observatorio-etl:
+    image: pma-management/observatorio-etl:prod
+    build:
+      context: services/observatorio-etl
+      dockerfile: Dockerfile
+    container_name: pma-observatorio-etl
+    environment:
+      DATABASE_URL: postgresql://${DB_USER:-postgres}:${DB_PASSWORD:?DB_PASSWORD is required}@postgres:5432/${DB_NAME:-pma_db}
+      STORAGE_ROOT: /data/storage
+      OBS_INTERVALO: ${OBS_INTERVALO:-10}
+      LOG_LEVEL: ${OBS_LOG_LEVEL:-INFO}
+    volumes:
+      - /mnt/synology_smb/sistema-ambiental:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    mem_limit: ${OBS_MEM_LIMIT:-3g}
+
   # Internal COG tile server. Deliberately has NO published port: only the API
   # (same compose network) reaches it, and the API injects the file path — so
   # TiTiler can never be driven to read arbitrary files from the browser. NAS is

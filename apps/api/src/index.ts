@@ -16,6 +16,7 @@ import { pg2030Routes } from "./routes/pg2030/index.js";
 import { planFamiliarRoutes } from "./routes/planFamiliar/index.js";
 import { riesgosRoutes } from "./routes/riesgos/index.js";
 import { coeReporteRoutes } from "./routes/coeReporte/index.js";
+import { observatorioRoutes } from "./routes/observatorio/index.js";
 import { protocoloLimpiezaRoutes } from "./routes/protocoloLimpieza/index.js";
 import { simatRoutes } from "./routes/simat/index.js";
 import { closeDb } from "./db/client.js";
@@ -97,6 +98,8 @@ async function start() {
   await app.register(simatRoutes, { prefix: "/simat" });
   // Public report (anonymous history code) and a protected results board.
   await app.register(coeReporteRoutes, { prefix: "/coe-reporte" });
+  // Observatorio Territorial de Galápagos: indicadores, cargas de datos y fichas.
+  await app.register(observatorioRoutes, { prefix: "/observatorio" });
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

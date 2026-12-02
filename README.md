@@ -265,6 +265,18 @@ npm run build:web
 
 ---
 
+## Observatorio Territorial de Galápagos
+
+Módulo `observatorio` (web `/observatorio`, API `/observatorio`) con los indicadores
+territoriales de Galápagos. Los archivos de las instituciones los procesa el servicio
+Python `services/observatorio-etl` (servicio `observatorio-etl` en docker compose).
+Arquitectura, reglas de calidad, fuentes y operación: [docs/plan-observatorio.md](docs/plan-observatorio.md).
+
+```bash
+docker compose up -d observatorio-etl
+cd services/observatorio-etl && pip install -r requirements.txt && python -m pytest -q
+```
+
 ## Galápagos Previene — reportes ciudadanos
 
 Cuarto subsistema (`previene`). Muestra en un mapa los reportes de emergencias y

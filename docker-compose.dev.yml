@@ -164,6 +164,30 @@ services:
       - sigtar-previene-link
     restart: unless-stopped
 
+  # Observatorio Territorial: ETL en Python. Igual que en producción, con el
+  # código montado para iterar sin reconstruir la imagen (reinicie el servicio
+  # después de cambiar un adaptador).
+  observatorio-etl:
+    image: pma-management/observatorio-etl:dev
+    build:
+      context: services/observatorio-etl
+      dockerfile: Dockerfile
+    container_name: pma-observatorio-etl
+    environment:
+      DATABASE_URL: postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-pma_db}
+      STORAGE_ROOT: /data/storage
+      OBS_INTERVALO: ${OBS_INTERVALO:-10}
+    volumes:
+      - ./services/observatorio-etl/observatorio_etl:/app/observatorio_etl
+      - ./services/observatorio-etl/scripts:/app/scripts
+      - /mnt/synology_smb/sistema-ambiental:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   # Internal COG tile server (dev). No published port; reads the NAS storage the
   # dev api/worker write to.
   titiler:
