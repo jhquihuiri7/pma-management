@@ -21,18 +21,11 @@ import time
 import uuid
 
 from .adaptadores import REGISTRO, detectar, es_documentacion
-from .motor import FuenteNoReconocida, procesar_archivo
+from .cola import detener_activo, procesar_aislado, ruta_absoluta
+from .motor import procesar_archivo
 
 log = logging.getLogger("observatorio_etl")
 SALIR = False
-
-
-def _storage_root() -> str:
-    return os.environ.get("STORAGE_ROOT", "/data/storage")
-
-
-def _ruta_absoluta(rel: str) -> str:
-    return rel if os.path.isabs(rel) else os.path.join(_storage_root(), rel)
 
 
 def _sha256(ruta: str) -> str:
@@ -43,22 +36,6 @@ def _sha256(ruta: str) -> str:
     return h.hexdigest()
 
 
-def procesar_carga(cx, carga: dict) -> str:
-    from . import db
-    ruta = _ruta_absoluta(carga["ruta"])
-    if not os.path.exists(ruta):
-        db.marcar_error(cx, carga["id"], f"No se encontró el archivo en el almacenamiento: {carga['ruta']}")
-        return "con_errores"
-    try:
-        res = procesar_archivo(ruta, carga["fuente"], nombre=carga["nombre"],
-                               fecha_corte=carga["creada_en"].date() if carga.get("creada_en") else None)
-    except FuenteNoReconocida as e:
-        db.marcar_error(cx, carga["id"], str(e))
-        return "con_errores"
-    db.revisar_contra_publicado(cx, carga["id"], res)
-    return db.guardar_resultado(cx, carga["id"], res)
-
-
 def cmd_worker(args) -> None:
     from . import db, derivados
     from .sincronizar import sincronizar
@@ -66,6 +43,7 @@ def cmd_worker(args) -> None:
     def parar(*_):
         global SALIR
         SALIR = True
+        detener_activo()  # la carga en curso vuelve a la cola sin gastar un intento
     signal.signal(signal.SIGTERM, parar)
     signal.signal(signal.SIGINT, parar)
     with db.conectar() as cx:
@@ -78,7 +56,7 @@ def cmd_worker(args) -> None:
                 carga = db.tomar_carga(cx)
                 if carga:
                     t = time.time()
-                    estado = procesar_carga(cx, carga)
+                    estado = procesar_aislado(cx, carga)
                     log.info("Carga %s (%s) → %s en %.1fs", carga["id"], carga["nombre"], estado, time.time() - t)
                     continue
                 if derivados.pendientes(cx):
@@ -146,7 +124,7 @@ def cmd_cargar_carpeta(args) -> None:
                 continue
             carga_id = str(uuid.uuid4())
             destino_rel = f"observatorio/cargas/{carga_id}/{os.path.basename(ruta)}"
-            destino = _ruta_absoluta(destino_rel)
+            destino = ruta_absoluta(destino_rel)
             os.makedirs(os.path.dirname(destino), exist_ok=True)
             shutil.copy2(ruta, destino)
             with cx.cursor() as cur:
@@ -158,7 +136,7 @@ def cmd_cargar_carpeta(args) -> None:
                 creada = cur.fetchone()[0]
             cx.commit()
             t = time.time()
-            estado = procesar_carga(cx, {"id": carga_id, "fuente": fuente.codigo, "nombre": os.path.basename(ruta),
+            estado = procesar_aislado(cx, {"id": carga_id, "fuente": fuente.codigo, "nombre": os.path.basename(ruta),
                                          "ruta": destino_rel, "creada_en": creada})
             resumen["nuevas"] += 1
             if estado == "validada" and args.publicar:

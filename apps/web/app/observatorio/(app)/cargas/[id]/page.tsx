@@ -74,9 +74,12 @@ export default function DetalleCargaPage() {
           {c.error && <p className="mt-2 rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">{c.error}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => descargar(`/observatorio/cargas/${c.id}/archivo`, c.archivoNombre).catch((e) => toast.error(apiErrorMessage(e)))}>
-            <Download className="mr-1 h-4 w-4" /> Original
-          </Button>
+          {/* El original trae microdatos sin suprimir: solo lo baja un administrador (la API lo exige). */}
+          {admin && (
+            <Button variant="outline" size="sm" onClick={() => descargar(`/observatorio/cargas/${c.id}/archivo`, c.archivoNombre).catch((e) => toast.error(apiErrorMessage(e)))}>
+              <Download className="mr-1 h-4 w-4" /> Original
+            </Button>
+          )}
           {admin && c.estado === "validada" && <Button size="sm" disabled={ocupado} onClick={() => ejecutar("publicar")}>Publicar</Button>}
           {admin && ["validada", "con_errores", "pendiente"].includes(c.estado) && <Button size="sm" variant="outline" onClick={() => setAccion("rechazar")}>Rechazar</Button>}
           {admin && c.estado === "publicada" && <Button size="sm" variant="outline" onClick={() => setAccion("retirar")}>Retirar</Button>}

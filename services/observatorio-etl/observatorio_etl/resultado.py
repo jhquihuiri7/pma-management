@@ -179,8 +179,12 @@ def aplicar_reglas(res: Resultado, catalogo: dict) -> None:
         if meta.get("sensible") and v.valor is not None:
             casos = v.n_casos if v.n_casos is not None else (v.valor if meta.get("agregacion") == "suma" else None)
             if casos is not None and 0 < casos < MIN_CASOS_PUBLICABLES and detalle:
+                # Sin ninguna cifra: n_casos es justo el número que se protege, y con
+                # el denominador y otra celda publicada se puede despejar.
                 v.valor = None
                 v.numerador = None
+                v.denominador = None
+                v.n_casos = None
                 v.calidad = "suprimido"
                 v.nota = "Celda con menos de 5 casos: se suprime para proteger a las personas."
                 suprimidos += 1

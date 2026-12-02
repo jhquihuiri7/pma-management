@@ -29,14 +29,25 @@ def conectar():
         yield cx
 
 
+MAX_INTENTOS = 3
+AGOTADA = ("El procesamiento se interrumpió {n} veces sin terminar (el servicio se reinició o se quedó sin memoria "
+           "antes de poder anotarlo). Un administrador puede reprocesarla o rechazarla y subir el archivo filtrado.")
+
+
 def tomar_carga(cx) -> dict | None:
     """Toma la carga pendiente más antigua (o una 'procesando' abandonada hace más de 30 min)."""
     with cx.cursor() as cur:
+        # Una carga abandonada que ya gastó sus intentos no vuelve a la cola ni se queda en
+        # 'procesando' para siempre: pasa a 'con_errores', donde el administrador la ve y
+        # puede reprocesarla (vuelve a 0 intentos) o rechazarla.
+        cur.execute("""UPDATE obs_cargas SET estado='con_errores', error=%s, procesada_en=now(), bloqueada_en=NULL
+                       WHERE estado='procesando' AND bloqueada_en < now() - interval '30 minutes' AND intentos >= %s""",
+                    (AGOTADA.format(n=MAX_INTENTOS), MAX_INTENTOS))
         cur.execute("""
             SELECT id, fuente_codigo, archivo_nombre, archivo_ruta, creada_en FROM obs_cargas
             WHERE (estado = 'pendiente' OR (estado = 'procesando' AND bloqueada_en < now() - interval '30 minutes'))
-              AND intentos < 3
-            ORDER BY creada_en FOR UPDATE SKIP LOCKED LIMIT 1""")
+              AND intentos < %s
+            ORDER BY creada_en FOR UPDATE SKIP LOCKED LIMIT 1""", (MAX_INTENTOS,))
         fila = cur.fetchone()
         if not fila:
             cx.commit()
@@ -47,10 +58,27 @@ def tomar_carga(cx) -> dict | None:
 
 
 def marcar_error(cx, carga_id, mensaje: str) -> None:
+    # Solo si sigue en proceso: no pisa un resultado ya guardado ni una decisión del administrador.
     with cx.cursor() as cur:
         cur.execute("""UPDATE obs_cargas SET estado='con_errores', error=%s, procesada_en=now(), bloqueada_en=NULL
-                       WHERE id=%s""", (mensaje[:4000], carga_id))
+                       WHERE id=%s AND estado='procesando'""", (mensaje[:4000], carga_id))
     cx.commit()
+
+
+def devolver_a_cola(cx, carga_id) -> None:
+    """El worker se apagó a mitad de una carga: vuelve a 'pendiente' sin contar el intento."""
+    with cx.cursor() as cur:
+        cur.execute("""UPDATE obs_cargas SET estado='pendiente', bloqueada_en=NULL, intentos=GREATEST(intentos - 1, 0)
+                       WHERE id=%s AND estado='procesando'""", (carga_id,))
+    cx.commit()
+
+
+def estado_carga(cx, carga_id) -> str:
+    with cx.cursor() as cur:
+        cur.execute("SELECT estado FROM obs_cargas WHERE id=%s", (carga_id,))
+        fila = cur.fetchone()
+    cx.commit()
+    return fila[0] if fila else "desconocido"
 
 
 def revisar_contra_publicado(cx, carga_id, res: Resultado) -> None:

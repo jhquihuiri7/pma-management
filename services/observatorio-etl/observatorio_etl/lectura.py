@@ -124,14 +124,14 @@ def _parece_numero(v: object) -> bool:
         return False
 
 
-def leer_csv(ruta: str, esperadas: list[str] | None = None, usecols=None) -> Tabla:
+def leer_csv(ruta: str, esperadas: list[str] | None = None, usecols=None, nrows: int | None = None) -> Tabla:
     cod = detectar_codificacion(ruta)
     sep = detectar_separador(ruta, cod)
     crudo = pd.read_csv(ruta, sep=sep, encoding=cod, encoding_errors="replace", dtype=str, header=None,
                         nrows=40, keep_default_na=False, on_bad_lines="skip", engine="python")
     fila = _fila_encabezado(crudo, esperadas)
     df = pd.read_csv(ruta, sep=sep, encoding=cod, encoding_errors="replace", dtype=str, skiprows=fila,
-                     keep_default_na=False, on_bad_lines="warn", low_memory=False, usecols=usecols)
+                     keep_default_na=False, on_bad_lines="warn", low_memory=False, usecols=usecols, nrows=nrows)
     df.columns = _limpiar_columnas(df.columns)
     df = df.loc[:, [c for c in df.columns if not (c.startswith("col") and (df[c] == "").all())]]
     return Tabla(df=df, fila_encabezado=fila, codificacion=cod, separador=sep)
@@ -151,12 +151,12 @@ def hojas(ruta: str) -> list[str]:
 
 
 def leer_excel(ruta: str, hoja: str | int | None = 0, esperadas: list[str] | None = None,
-               crudo: bool = False) -> Tabla:
+               crudo: bool = False, nrows: int | None = None) -> Tabla:
     try:
-        datos = pd.read_excel(ruta, sheet_name=hoja, header=None, dtype=object, engine="calamine")
+        datos = pd.read_excel(ruta, sheet_name=hoja, header=None, dtype=object, engine="calamine", nrows=nrows)
     except Exception:
         motor = "odf" if extension(ruta) == ".ods" else ("xlrd" if extension(ruta) == ".xls" else "openpyxl")
-        datos = pd.read_excel(ruta, sheet_name=hoja, header=None, dtype=object, engine=motor)
+        datos = pd.read_excel(ruta, sheet_name=hoja, header=None, dtype=object, engine=motor, nrows=nrows)
     nombre_hoja = hoja if isinstance(hoja, str) else None
     datos = datos.dropna(how="all").dropna(axis=1, how="all").reset_index(drop=True)
     if crudo:
@@ -196,6 +196,14 @@ def leer(ruta: str, hoja: str | int | None = 0, esperadas: list[str] | None = No
     if extension(ruta) in EXT_EXCEL:
         return leer_excel(ruta, hoja=hoja, esperadas=esperadas)
     return leer_csv(ruta, esperadas=esperadas)
+
+
+def columnas(ruta: str, esperadas: list[str] | None = None, filas: int = 40) -> list[str]:
+    """Los nombres de columna leyendo solo las primeras filas, no el archivo entero
+    (para reconocer el formato de un archivo de cientos de MB sin cargarlo en memoria)."""
+    if extension(ruta) in EXT_EXCEL:
+        return list(leer_excel(ruta, esperadas=esperadas, nrows=filas).df.columns)
+    return list(leer_csv(ruta, esperadas=esperadas, nrows=filas).df.columns)
 
 
 def columna(df: pd.DataFrame, *candidatas: str, obligatoria: bool = True) -> str | None:

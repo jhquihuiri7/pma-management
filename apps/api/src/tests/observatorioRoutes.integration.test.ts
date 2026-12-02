@@ -80,6 +80,12 @@ test("Observatorio: acceso por módulo, carga de archivos y publicación solo po
         cargaId = r.json().carga.id;
         cargas.push(cargaId);
         assert.equal(r.json().carga.estado, "pendiente");
+        // El original puede traer microdatos sin suprimir: solo lo baja un administrador.
+        const lectorArchivo = await app.inject({ method: "GET", url: `/observatorio/cargas/${cargaId}/archivo`, headers: auth(lectorJwt) });
+        assert.equal(lectorArchivo.statusCode, 403);
+        const adminArchivo = await app.inject({ method: "GET", url: `/observatorio/cargas/${cargaId}/archivo`, headers: auth(adminJwt) });
+        assert.equal(adminArchivo.statusCode, 200);
+        assert.equal(adminArchivo.body, contenido);
         const otra = multipartBody({}, { nombre: "copia.csv", contenido });
         const dup = await app.inject({ method: "POST", url: "/observatorio/cargas", headers: { ...auth(lectorJwt), ...otra.headers }, payload: otra.payload });
         assert.equal(dup.statusCode, 409);
@@ -102,6 +108,26 @@ test("Observatorio: acceso por módulo, carga de archivos y publicación solo po
         assert.equal(ok.statusCode, 200, ok.body);
         const v = await app.inject({ method: "GET", url: "/observatorio/indicadores/AGU-01/valores?territorios=2003&periodoTipo=mes&desde=1999-01-01&hasta=1999-12-31", headers: auth(lectorJwt) });
         assert.equal(v.json().valores[0].valor, 123);
+      });
+
+      await t.test("una celda suprimida no sale con ninguna cifra, ni en la API ni en el CSV", async () => {
+        // Una fila suprimida guardada con el número de casos y el denominador (como lo
+        // hacía el ETL antes): la API no debe dejarlos ver.
+        await getPool().query(
+          `INSERT INTO obs_valores (carga_id, indicador_codigo, territorio_codigo, periodo_tipo, periodo_inicio, periodo_fin,
+                                   periodo_etiqueta, valor, numerador, denominador, n_casos, calidad)
+           VALUES ($1, 'AGU-01', '2003', 'mes', '1998-01-01', '1998-01-31', 'ene 1998', NULL, NULL, 50, 3, 'suprimido')`, [cargaId]);
+        const r = await app.inject({ method: "GET", url: "/observatorio/indicadores/AGU-01/valores?territorios=2003&periodoTipo=mes&desde=1998-01-01&hasta=1998-12-31", headers: auth(lectorJwt) });
+        const [v] = r.json().valores;
+        assert.equal(v.calidad, "suprimido");
+        assert.deepEqual([v.valor, v.numerador, v.denominador, v.nCasos], [null, null, null, null]);
+        const csv = await app.inject({ method: "GET", url: "/observatorio/indicadores/AGU-01/descarga?formato=csv", headers: auth(lectorJwt) });
+        assert.equal(csv.statusCode, 200);
+        const campos = (linea: string) => linea.match(/("([^"]|"")*"|[^,]*)(,|$)/g)!.map((c) => c.replace(/,$/, ""));
+        const [enc, ...filas] = csv.body.replace(/^\uFEFF/, "").trim().split("\r\n").map(campos);
+        const fila = filas.find((f) => f.includes("1998-01-01"))!;
+        for (const col of ["valor", "numerador", "denominador", "n_casos"]) assert.equal(fila[enc.indexOf(col)], "", col);
+        assert.equal(fila[enc.indexOf("calidad")], "suprimido");
       });
 
       await t.test("retirar exige motivo y deja de mostrar el valor", async () => {

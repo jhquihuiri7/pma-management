@@ -39,11 +39,12 @@ def procesar_archivo(ruta: str, fuente: str | None = None, catalogo: dict | None
 
 
 def _parece_plantilla(ruta: str) -> bool:
-    """Un archivo sin nombre reconocible que trae las columnas de la plantilla estándar."""
-    from .lectura import leer
+    """Un archivo sin nombre reconocible que trae las columnas de la plantilla estándar.
+    Solo mira el encabezado: leer entero un archivo desconocido podía agotar la memoria."""
+    from .lectura import columnas
     from .texto import norm
     try:
-        cols = {norm(c) for c in leer(ruta).df.columns}
+        cols = {norm(c) for c in columnas(ruta, esperadas=["indicador", "territorio", "periodo"])}
     except Exception:  # noqa: BLE001
         return False
     return {"INDICADOR", "TERRITORIO", "PERIODO"} <= cols

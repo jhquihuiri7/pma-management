@@ -77,6 +77,18 @@ def test_supresion_y_pocos_casos():
     assert razon.calidad == "baja" and razon.n_casos == 10
 
 
+def test_celda_suprimida_no_deja_ninguna_cifra():
+    # POB-05 es sensible: 2 casos (el denominador, sin columna de casos) en un cantón
+    # se suprimen y no debe quedar ni el número de casos ni el denominador.
+    res = Resultado("prueba")
+    base = pd.DataFrame([{"_periodo": Periodo.anio(2024), "_canton": "2001", "n": 1, "d": 1}] * 2)
+    emitir_razon(res, base, "POB-05", "n", "d", niveles=["canton"])
+    res.cerrar(catalogo_basico())
+    v = [v for v in res.valores.values() if v.indicador == "POB-05" and v.territorio == "2001"][0]
+    assert v.calidad == "suprimido"
+    assert (v.valor, v.numerador, v.denominador, v.n_casos) == (None, None, None, None)
+
+
 def test_meses_parciales_y_colas():
     f = pd.Series(pd.to_datetime(["2025-01-01", "2025-03-10", "2025-05-20"]))
     p = meses_parciales(f)

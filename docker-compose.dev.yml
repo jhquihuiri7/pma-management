@@ -187,6 +187,9 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    # Mismo tope que en producción: sin él, un archivo grande agota la memoria del
+    # servidor (que también corre producción y Previene) en vez de la del contenedor.
+    mem_limit: ${OBS_MEM_LIMIT:-3g}
 
   # Internal COG tile server (dev). No published port; reads the NAS storage the
   # dev api/worker write to.

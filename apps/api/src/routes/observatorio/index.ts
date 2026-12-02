@@ -138,7 +138,9 @@ export async function observatorioRoutes(app: FastifyInstance) {
     return getCarga(id);
   });
 
-  app.get("/cargas/:id/archivo", async (req, reply) => {
+  // El original puede traer microdatos de personas (MIES, ECU 911, INEC) antes
+  // de suprimir las celdas pequeñas, y también los archivos rechazados: solo ADMIN.
+  app.get("/cargas/:id/archivo", { preHandler: requireRole("ADMIN") }, async (req, reply) => {
     const { id } = idParams.parse(req.params);
     const archivo = await getArchivoCarga(id);
     const stream = await getStorage().stream(archivo.ruta);

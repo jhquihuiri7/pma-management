@@ -65,6 +65,11 @@ const PRIORIDAD_PERIODO: Record<PeriodoTipo, number> = {
 };
 
 export function filaAValor(r: Record<string, unknown>): ValorVigente {
+  // Una celda suprimida (1 a 4 casos en un indicador sensible) no sale con ninguna
+  // cifra, aunque una carga vieja o un adaptador las haya guardado: todo valor que
+  // llega al panel, a las series, al mapa o al CSV pasa por aquí.
+  const suprimido = r.calidad === "suprimido";
+  const cifra = (v: unknown) => (suprimido ? null : num(v));
   return {
     indicador: String(r.indicador_codigo),
     territorio: String(r.territorio_codigo),
@@ -74,10 +79,10 @@ export function filaAValor(r: Record<string, unknown>): ValorVigente {
     etiqueta: String(r.periodo_etiqueta),
     desagregacion: (r.desagregacion as Record<string, string>) ?? {},
     clave: String(r.clave ?? ""),
-    valor: num(r.valor),
-    numerador: num(r.numerador),
-    denominador: num(r.denominador),
-    nCasos: num(r.n_casos),
+    valor: cifra(r.valor),
+    numerador: cifra(r.numerador),
+    denominador: cifra(r.denominador),
+    nCasos: cifra(r.n_casos),
     calidad: r.calidad as ValorVigente["calidad"],
     nota: (r.nota as string | null) ?? null,
     fuente: (r.fuente_codigo as string | null) ?? null,
