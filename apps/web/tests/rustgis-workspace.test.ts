@@ -3,6 +3,8 @@ import test from "node:test";
 import { BridgeError, parseBridgeMessage, RustgisBridge } from "../components/geo/rustgis/bridge";
 import { panicMessage, trapMessage, watchRustgisWindow, type WatchedWindow } from "../components/geo/rustgis/crashWatch";
 import { absoluteUrl, catalogKeyOfUrl, inspectProject, withTileLayer } from "../components/geo/rustgis/projectRefs";
+import { labelsFor, symbolFor } from "../components/geo/rustgis/rustgisStyle";
+import * as apiProject from "../../api/src/modules/geo/rustgisProject";
 
 const ORIGIN = "https://sigtar.gobiernogalapagos.gob.ec";
 const V1 = "11111111-1111-4111-8111-111111111111";
@@ -187,4 +189,28 @@ test("a trap without a panic report (memory ran out) is reported too", () => {
   watchRustgisWindow(win, (c) => crashes.push(c.message));
   win.fail(new RuntimeError("unreachable"));
   assert.deepEqual(crashes, ["RuntimeError: unreachable"]);
+});
+
+test("a catalog layer gets the same RustGIS style as in a map opened from the geoportal", () => {
+  const styles = [
+    null,
+    { color: "#e06601", opacity: 1, strokeWidth: 1, size: 6, labels: true, labelField: "codigo" },
+    { color: "#008cd2", opacity: 0.2, strokeWidth: 0.5 },
+    { color: "rojo", opacity: 7, strokeWidth: -3, size: "x", labels: true },
+  ];
+  for (const style of styles) {
+    for (const geometry of ["Point", "LineString", "Polygon"]) {
+      assert.deepEqual(symbolFor(style, geometry), apiProject.symbolFor(style, geometry), `${geometry} ${JSON.stringify(style)}`);
+    }
+  }
+});
+
+test("an added polygon layer stays see-through, so it doesn't hide the layers under it", () => {
+  for (const opacity of [undefined, 0.2, 1]) {
+    const fill = symbolFor({ color: "#e06601", opacity }, "Polygon").fill as number[];
+    assert.ok(fill[3]! < 255 * 0.65, `alpha ${fill[3]} with opacity ${opacity}`);
+  }
+  assert.deepEqual(labelsFor({ labels: true, labelField: "codigo" }), { enabled: true, field: "codigo", size: 9, color: [0, 0, 0, 255], halo: true, bold: false });
+  assert.equal(labelsFor({ labels: true }).enabled, false);
+  assert.equal(labelsFor(null).enabled, false);
 });

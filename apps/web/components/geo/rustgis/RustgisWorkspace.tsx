@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, ArrowLeft, Bot, Download, FolderOpen, Loader2, PanelLeft, RotateCcw, Save, SaveAll, X,
+  AlertTriangle, ArrowLeft, Bot, Download, FolderOpen, Layers, Library, Loader2, PanelTopClose, PanelTopOpen,
+  RotateCcw, Save, SaveAll, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiErrorMessage, ApiError, auth } from "@/lib/api-client";
@@ -11,6 +12,7 @@ import CatalogSearchPanel from "./CatalogSearchPanel";
 import { type RustgisCrash, type WatchedWindow, watchRustgisWindow } from "./crashWatch";
 import ProjectsDialog from "./ProjectsDialog";
 import { absoluteUrl, blankProject, inspectProject, withTileLayer } from "./projectRefs";
+import { labelsFor, type LayerStyleLike, symbolFor } from "./rustgisStyle";
 import type { CatalogItem, OpenedProject, ProjectSummary, WorkspaceConfig, WorkspaceNotice } from "./types";
 
 /**
@@ -38,6 +40,61 @@ const SLOW_START_MS = 45_000;
 const START_TIMEOUT_MS = 15 * 60_000;
 const NEW_PROJECT: CurrentProject = { id: null, title: "Proyecto nuevo", revision: null, sourceMapId: null };
 
+/**
+ * Layout choices this browser remembers: the catalog panel, and «Ampliar»
+ * (the page's top bar hidden and RustGIS's ribbon minimized, for more map).
+ */
+const LAYOUT_KEYS = { catalog: "sigtar.workspace.catalogo", wide: "sigtar.workspace.ampliado" } as const;
+
+function readFlag(key: string, fallback: boolean): boolean {
+  try {
+    const value = window.localStorage.getItem(key);
+    return value === null ? fallback : value === "1";
+  } catch {
+    return fallback;
+  }
+}
+
+function writeFlag(key: string, value: boolean) {
+  try {
+    window.localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // Storage unavailable (private mode, quota): the choice lasts this visit.
+  }
+}
+
+function RailButton({
+  icon, label, title, active, dot, disabled, onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  title: string;
+  /** Pressed state, only for toggles whose state the page knows. */
+  active?: boolean;
+  /** A small amber dot (unsaved changes). */
+  dot?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={onClick}
+      className={`relative flex w-full flex-col items-center gap-0.5 rounded-md px-0.5 py-1.5 text-[10px] font-medium leading-tight disabled:cursor-not-allowed disabled:opacity-40 ${
+        active ? "bg-teal-50 text-teal-800" : "text-slate-600 hover:bg-slate-100"
+      }`}
+    >
+      {icon}
+      <span>{label}</span>
+      {dot && <span className="absolute right-1.5 top-1 h-2 w-2 rounded-full bg-amber-500" aria-hidden />}
+    </button>
+  );
+}
+
 const NOTICE_TEXT: Record<WorkspaceNotice["kind"], string> = {
   unavailable: "ya no está disponible",
   updated: "se actualizó",
@@ -57,7 +114,9 @@ export default function RustgisWorkspace({ config }: { config: WorkspaceConfig }
   const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
   const [notices, setNotices] = useState<WorkspaceNotice[]>([]);
-  const [showCatalog, setShowCatalog] = useState(true);
+  const [showCatalog, setShowCatalog] = useState(() => readFlag(LAYOUT_KEYS.catalog, true));
+  const [wide, setWide] = useState(() => readFlag(LAYOUT_KEYS.wide, false));
+  const wideRef = useRef(wide);
   const [dialog, setDialog] = useState<null | "open" | "save">(null);
   const [saveTitle, setSaveTitle] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -181,6 +240,8 @@ export default function RustgisWorkspace({ config }: { config: WorkspaceConfig }
         window.clearTimeout(slow);
         if (cancelled) return;
         setAppStatus("ready");
+        // RustGIS starts with its ribbon open (in ?embed it keeps no preferences).
+        if (wideRef.current) void bridge.run("ui.ribbon", { minimized: true }).catch(() => undefined);
         const params = new URLSearchParams(window.location.search);
         const projectId = params.get("proyecto");
         const mapId = params.get("map");
@@ -289,6 +350,17 @@ export default function RustgisWorkspace({ config }: { config: WorkspaceConfig }
       }
       const params: Record<string, unknown> = { url: absoluteUrl(origin, path), name: item.name, zoom: true };
       if (mode === "copy" && item.kind === "raster") params.whole = true;
+      if (mode === "stream" && item.kind === "vector") {
+        // The geoportal's style (infra/rustgis/patches/0004): without it RustGIS draws a new
+        // polygon layer opaque, over everything added before.
+        setBusy(item.key);
+        const geometry = item.vector?.geometryType ?? "Polygon";
+        const style = await layerStyle(item);
+        params.renderer = { Single: symbolFor(style, geometry) };
+        params.labels = labelsFor(style);
+      }
+      // A raster read in place goes under the map's layers, as in a map opened from the geoportal.
+      if (mode === "stream" && item.kind === "raster") params.top = false;
       setPending((current) => new Map(current).set(item.key, Date.now()));
       await bridge.run("ui.addUrl", params);
     } catch (e) {
@@ -300,6 +372,16 @@ export default function RustgisWorkspace({ config }: { config: WorkspaceConfig }
       toast.error(e instanceof Error ? e.message : "No se pudo añadir la capa");
     } finally {
       setBusy(null);
+    }
+  }
+
+  /** The layer's style in the geoportal, or null (RustGIS then uses the geoportal's default). */
+  async function layerStyle(item: CatalogItem): Promise<LayerStyleLike | null> {
+    try {
+      const layers = await api.get<Array<{ id: string; style?: LayerStyleLike | null }>>(`/geo/maps/${item.mapId}/layers`);
+      return layers.find((l) => l.id === item.id)?.style ?? null;
+    } catch {
+      return null;
     }
   }
 
@@ -366,17 +448,44 @@ export default function RustgisWorkspace({ config }: { config: WorkspaceConfig }
   const ready = appStatus === "ready";
   // Saving needs only the page's copy of the project; everything else needs RustGIS running.
   const usable = ready && !crash;
+  const canSave = ready && !busy && !!projectText;
+
+  function startSave() {
+    if (project.id) void save();
+    else {
+      setSaveTitle(project.title);
+      setDialog("save");
+    }
+  }
+
+  function toggleCatalog() {
+    const next = !showCatalog;
+    setShowCatalog(next);
+    writeFlag(LAYOUT_KEYS.catalog, next);
+  }
+
+  /** «Ampliar»: hides the page's top bar and minimizes RustGIS's ribbon (its tabs stay). */
+  function toggleWide() {
+    const next = !wide;
+    setWide(next);
+    wideRef.current = next;
+    writeFlag(LAYOUT_KEYS.wide, next);
+    if (usable) void bridgeRef.current?.run("ui.ribbon", { minimized: next }).catch(() => undefined);
+  }
+
+  /** RustGIS's own layers panel ("Contenido"): a toggle, RustGIS doesn't report its state. */
+  function toggleContents() {
+    if (usable) void bridgeRef.current?.run("ui.pane.contents", {}).catch(() => undefined);
+  }
   const btn = "inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50";
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-100">
+      {!wide && (
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3">
         <a href="/geo/dashboard" onClick={leave} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-600 hover:bg-slate-100">
           <ArrowLeft className="h-4 w-4" /> Geoportal
         </a>
-        <button type="button" className={btn} onClick={() => setShowCatalog((v) => !v)} aria-pressed={showCatalog} title="Catálogo">
-          <PanelLeft className="h-4 w-4" />
-        </button>
         <div className="min-w-0 px-1">
           <p className="truncate text-sm font-semibold text-slate-900" title={project.title}>{project.title}</p>
           <p className="text-[11px] text-slate-500">
@@ -388,15 +497,10 @@ export default function RustgisWorkspace({ config }: { config: WorkspaceConfig }
           <button type="button" className={btn} disabled={!usable || !!busy} onClick={() => setDialog("open")}>
             <FolderOpen className="h-4 w-4" /> Abrir
           </button>
-          <button
-            type="button"
-            className={btn}
-            disabled={!ready || !!busy || !projectText}
-            onClick={() => (project.id ? void save() : (setSaveTitle(project.title), setDialog("save")))}
-          >
+          <button type="button" className={btn} disabled={!canSave} onClick={startSave}>
             {busy === "save" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Guardar
           </button>
-          <button type="button" className={btn} disabled={!ready || !!busy || !projectText} onClick={() => { setSaveTitle(`${project.title} (copia)`); setDialog("save"); }}>
+          <button type="button" className={btn} disabled={!canSave} onClick={() => { setSaveTitle(`${project.title} (copia)`); setDialog("save"); }}>
             <SaveAll className="h-4 w-4" /> Guardar como
           </button>
           {project.id && (
@@ -411,6 +515,7 @@ export default function RustgisWorkspace({ config }: { config: WorkspaceConfig }
           )}
         </div>
       </header>
+      )}
 
       {sessionLost && (
         <div className="flex items-center gap-2 bg-amber-50 px-4 py-2 text-xs text-amber-800">
@@ -438,9 +543,54 @@ export default function RustgisWorkspace({ config }: { config: WorkspaceConfig }
       )}
 
       <div className="flex min-h-0 flex-1">
+        <nav aria-label="Paneles del Workspace" className="flex w-14 shrink-0 flex-col gap-1 border-r border-slate-200 bg-white p-1">
+          {wide && (
+            <a
+              href="/geo/dashboard"
+              onClick={leave}
+              title="Volver al Geoportal"
+              className="flex w-full flex-col items-center gap-0.5 rounded-md px-0.5 py-1.5 text-[10px] font-medium leading-tight text-slate-600 hover:bg-slate-100"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Geoportal</span>
+            </a>
+          )}
+          <RailButton
+            icon={<Library className="h-4 w-4" />}
+            label="Catálogo"
+            title={showCatalog ? "Ocultar el catálogo del geoportal" : "Mostrar el catálogo del geoportal"}
+            active={showCatalog}
+            onClick={toggleCatalog}
+          />
+          <RailButton
+            icon={<Layers className="h-4 w-4" />}
+            label="Capas"
+            title="Mostrar u ocultar el panel de capas de RustGIS"
+            disabled={!usable}
+            onClick={toggleContents}
+          />
+          <div className="flex-1" />
+          {wide && (
+            <RailButton
+              icon={busy === "save" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+              label="Guardar"
+              title={dirty ? "Guardar el proyecto (hay cambios sin guardar)" : "Guardar el proyecto"}
+              dot={dirty}
+              disabled={!canSave}
+              onClick={startSave}
+            />
+          )}
+          <RailButton
+            icon={wide ? <PanelTopOpen className="h-4 w-4" /> : <PanelTopClose className="h-4 w-4" />}
+            label={wide ? "Restaurar" : "Ampliar"}
+            title={wide ? "Mostrar la barra superior y la cinta de RustGIS" : "Ocultar la barra superior y minimizar la cinta de RustGIS para ver más mapa"}
+            active={wide}
+            onClick={toggleWide}
+          />
+        </nav>
         {showCatalog && (
           <aside className="w-[22rem] shrink-0 border-r border-slate-200 bg-white">
-            <CatalogSearchPanel presentKeys={presentKeys} pendingKeys={pendingKeys} disabled={!usable || busy === "save"} onAdd={(item, mode) => void addItem(item, mode)} />
+            <CatalogSearchPanel presentKeys={presentKeys} pendingKeys={pendingKeys} disabled={!usable || busy !== null} onAdd={(item, mode) => void addItem(item, mode)} />
           </aside>
         )}
         <main className="relative min-w-0 flex-1">

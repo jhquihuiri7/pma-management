@@ -1,0 +1,84 @@
+diff --git a/crates/map/src/source.rs b/crates/map/src/source.rs
+index c2950d6..f36f23f 100644
+--- a/crates/map/src/source.rs
++++ b/crates/map/src/source.rs
+@@ -11,7 +11,7 @@
+ //! each read fetch what they need off the frame (desktop and browser alike), the read landing
+ //! when its bytes have.
+ 
+-use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex, OnceLock};
+ 
+ use rustgis_data::source::{Batch, FeatureSource, Request, SourceInfo};
+@@ -520,6 +520,9 @@ pub struct Window {
+ struct Pending {
+     extent: Extent,
+     result: Mutex<Option<Result<(Batch, window::Cache), String>>>,
++    /// SIGTAR: set once a copy of the layer took the result. The copies sharing this read (a map
++    /// copied to draw a frame, an undo step) then read again instead of waiting for it forever.
++    taken: AtomicBool,
+ }
+ 
+ /// A source being opened off the frame.
+@@ -939,7 +942,8 @@ impl SourceLayer {
+         if let Some(w) = &self.window {
+             let all = self.info().map(|i| i.extent).filter(|e| !e.is_empty());
+             // Everything has been read: nothing more to fetch, wherever the view goes.
+-            if w.complete && all.is_some_and(|a| contains(&w.extent, &a)) {
++            // SIGTAR: not after a failed read, which is stored as a complete, empty window.
++            if w.complete && self.error.is_none() && all.is_some_and(|a| contains(&w.extent, &a)) {
+                 return None;
+             }
+             // The window covers the view, and is complete or not much larger (a view zoomed well
+@@ -968,7 +972,7 @@ impl SourceLayer {
+         let estimate = self.estimated_row_bytes;
+         let full_read = self.full_read;
+         let fields = self.window_fields;
+-        let pending = Arc::new(Pending { extent, result: Mutex::new(None) });
++        let pending = Arc::new(Pending { extent, result: Mutex::new(None), taken: AtomicBool::new(false) });
+         let p = pending.clone();
+         // A source by its web address: the read runs as its bytes land (on the desktop and in
+         // the browser alike), fetching what it needs in rounds.
+@@ -1035,6 +1039,9 @@ impl SourceLayer {
+         let start = web_time::Instant::now();
+         loop {
+             let done = p.result.lock().ok().and_then(|mut r| r.take());
++            if done.is_some() {
++                p.taken.store(true, Ordering::Relaxed);
++            }
+             match done {
+                 Some(Ok((b, cache))) => {
+                     self.pending = None;
+@@ -1054,6 +1061,12 @@ impl SourceLayer {
+                     self.window = Some(Window { extent: p.extent, complete: true, matched: 0, kept: 0 });
+                     return Polled::Failed(e);
+                 }
++                // SIGTAR: another copy of the layer installed this read, so nothing lands here
++                // again: forget it, and `wanted` asks again (from the bytes already fetched).
++                None if p.taken.load(Ordering::Relaxed) => {
++                    self.pending = None;
++                    return Polled::Idle;
++                }
+                 None if block && cfg!(not(target_arch = "wasm32")) && start.elapsed() < web_time::Duration::from_secs(60) => {
+                     std::thread::sleep(std::time::Duration::from_millis(5));
+                 }
+diff --git a/crates/ui-egui/src/mapview.rs b/crates/ui-egui/src/mapview.rs
+index 34bdb88..c66212b 100644
+--- a/crates/ui-egui/src/mapview.rs
++++ b/crates/ui-egui/src/mapview.rs
+@@ -893,9 +893,11 @@ fn main_view(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+         }
+         if app.map.key != Some(key) && !app.map.tilt_settle.busy() {
+             let view = View { width: w, height: h, pixels_per_point: ppp as f64, camera: cam, sky: true };
+-            if tilted {
+-                rustgis_engine::render::sync_tilted_view(app.session.map_mut(), &view);
+-            }
++            // SIGTAR: the view is read into the map itself before it is copied, flat views too
++            // (a flat camera is one band). The copy below shares each streamed layer's read in
++            // flight, and a copy that polls a landed read takes it: the map then waited for it
++            // forever and the layer stayed blank (geoportal Workspace, 2026-12-01).
++            rustgis_engine::render::sync_tilted_view(app.session.map_mut(), &view);
+             let backend = if gpu_ok { rustgis_engine::render::Backend::GpuLive } else { rustgis_engine::render::Backend::Cpu };
+             app.map.tilt_settle.start_backend(ui.ctx(), key, app.session.map().clone(), view, backend);
+         }

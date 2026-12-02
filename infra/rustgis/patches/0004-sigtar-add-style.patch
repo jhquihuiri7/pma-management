@@ -1,0 +1,53 @@
+diff --git a/crates/engine/src/cmd/layer.rs b/crates/engine/src/cmd/layer.rs
+index e61418b..270f886 100644
+--- a/crates/engine/src/cmd/layer.rs
++++ b/crates/engine/src/cmd/layer.rs
+@@ -38,7 +38,7 @@ pub fn commands() -> Vec<C> {
+             .params(r#"{"layer"?: name|id, "crs": "EPSG:… or WKT; reinterpret native coordinates, without rewriting the source file"}"#),
+         C::new("layer.loadAll", "Load All Features", "Layers", load_all).when(need_streamed).params(r#"{"layer"?: name|id}"#),
+         C::new("layer.addUrl", "Add Data From URL", "Home › Add › Add Data", add_url).params(
+-            r#"{"url": "https://…/data.geojson|.csv|.parquet|.fgb|.gpkg|.zip|.kml|.kmz|.gpx|.tif|.jp2 (JPEG 2000: desktop, through GDAL) (the format from the address, else the contents) | a .pmtiles archive", "name"?: text, "layer"?: "one layer of a zip, KML or GPX", "zoom"?: "bool: true zooms to what was added; false keeps the view of a GeoParquet or FlatGeobuf read in place (zoomed to only when the map was empty)", "x"?, "y"?, "wkt"?, "crs"?, "delimiter"?, "paperSpace"?, "stream"?, "as"? (as layer.addData), "whole"?: "bool: download a cloud-optimised GeoTIFF whole (as a raster layer) instead of reading it in place (an address without a file name is read in place when its first bytes are a cloud-optimised GeoTIFF)", "cog"?: "bool: the address is a cloud-optimised GeoTIFF whatever its name says (the app's probe found it so)", "start"?, "end"?, "unit"?, "interval"?, "dates"?: "a GeoTIFF address with date placeholders ({date:YYYY}, {YYYY}{MM}{DD}), one file per date: the dates it spans and steps through (as time.set), turning the time slider on"}"#,
++            r#"{"url": "https://…/data.geojson|.csv|.parquet|.fgb|.gpkg|.zip|.kml|.kmz|.gpx|.tif|.jp2 (JPEG 2000: desktop, through GDAL) (the format from the address, else the contents) | a .pmtiles archive", "name"?: text, "layer"?: "one layer of a zip, KML or GPX", "zoom"?: "bool: true zooms to what was added; false keeps the view of a GeoParquet or FlatGeobuf read in place (zoomed to only when the map was empty)", "x"?, "y"?, "wkt"?, "crs"?, "delimiter"?, "paperSpace"?, "stream"?, "as"? (as layer.addData), "whole"?: "bool: download a cloud-optimised GeoTIFF whole (as a raster layer) instead of reading it in place (an address without a file name is read in place when its first bytes are a cloud-optimised GeoTIFF)", "top"?: "bool: a GeoTIFF read in place goes over the map's layers (true; the default) or under them and over the basemaps (false) (SIGTAR)", "renderer"?: "a FlatGeobuf or GeoParquet read in place: its style as a project carries it (SIGTAR)", "labels"?: "its labels as a project carries them (SIGTAR)", "cog"?: "bool: the address is a cloud-optimised GeoTIFF whatever its name says (the app's probe found it so)", "start"?, "end"?, "unit"?, "interval"?, "dates"?: "a GeoTIFF address with date placeholders ({date:YYYY}, {YYYY}{MM}{DD}), one file per date: the dates it spans and steps through (as time.set), turning the time slider on"}"#,
+         ),
+         C::new("layer.addDownload", "Add Downloaded Data", "Home › Add", add_download)
+             .params(r#"{"id": a download the app finished (Home › Add › Add Data › From URL), "url": its address, "name"?: text, "layer"?: text, "zoom"?: bool, "x"?, "y"?, "wkt"?, "crs"?, "delimiter"?, "paperSpace"?, "stream"?, "as"? (as layer.addData), "service"?: bool (a service's features: their axes and paging are checked), "bounds"?: [west, south, east, north] (with service: the layer's longitude/latitude bounds from its capabilities, which its axes are checked against; without bounds they are left as they come; ignored without service), "coverage"?: bool (a WCS coverage: a GeoTIFF, else the service's error), "geolibreProject"?: bool (internal: downloaded project JSON), "geolibreLayer"?: {"token", "record"} (internal: reserved imported layer and its saved style), "geolibreZarr"?: bool (internal: an imported Zarr slice as GeoTIFF)}"#),
+@@ -2794,6 +2794,7 @@ fn add_remote(s: &mut Session, p: &Value, url: &str, src: Box<dyn rustgis_data::
+         s.notify(format!("{unique}: {n}"), false);
+     }
+     let id = s.map_mut().add_streamed(unique.clone(), layer);
++    style_from_page(s, id, p);
+     s.active_layer = Some(id);
+     let count = info.count.map(|c| c.to_string()).unwrap_or_else(|| "many".into());
+     s.notify(format!("{unique}: {count} features, read in place by range from its address, a view at a time"), false);
+@@ -2805,6 +2806,20 @@ fn add_remote(s: &mut Session, p: &Value, url: &str, src: Box<dyn rustgis_data::
+     Ok(json!({"layer": id, "layers": [id], "features": info.count, "streamed": true, "inPlace": true}))
+ }
+ 
++/// SIGTAR: the style an embedding page gives with the address (`renderer` and `labels`, as a
++/// project carries them), so a layer added from the geoportal's catalog looks as it does there.
++/// Without it a new polygon layer is opaque and hides the layers under it. A style that doesn't
++/// read is ignored: the layer keeps the default one.
++fn style_from_page(s: &mut Session, id: u32, p: &Value) {
++    let Some(layer) = s.map_mut().layers.iter_mut().find(|l| l.id == id) else { return };
++    if let Some(r) = p.get("renderer").and_then(|v| serde_json::from_value::<Renderer>(v.clone()).ok()) {
++        layer.renderer = r;
++    }
++    if let Some(l) = p.get("labels").and_then(|v| serde_json::from_value::<rustgis_map::Labeling>(v.clone()).ok()) {
++        layer.labels = l;
++    }
++}
++
+ /// Whether a web address names a GeoTIFF (by its path's extension).
+ pub fn is_tiff_url(url: &str) -> bool {
+     let url = rustgis_data::s3_address::inner(url);
+@@ -2827,7 +2842,9 @@ pub fn is_unnamed_url(url: &str) -> bool {
+ pub(crate) fn add_cog(s: &mut Session, p: &Value, url: &str) -> CmdResult {
+     let stem = cog_name(url);
+     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&stem);
+-    let mut q = json!({"url": url, "kind": "cog", "name": name, "top": true});
++    // SIGTAR: `"top": false` from an embedding page puts it under the map's layers, on the
++    // basemaps, as a project opened from the geoportal does.
++    let mut q = json!({"url": url, "kind": "cog", "name": name, "top": b(p, "top").unwrap_or(true)});
+     // A dated address's span and steps (see map.addTiles).
+     for k in ["start", "end", "unit", "interval", "dates"] {
+         if let Some(v) = p.get(k) {

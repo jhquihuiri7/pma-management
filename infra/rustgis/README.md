@@ -39,6 +39,44 @@ mientras tanto. Con el parche:
   límite de memoria (256 MB), se descarga con las páginas hechas y se avisa.
 - El diseño vuelve a quedar como estaba, termine como termine. La app de escritorio no cambia.
 
+## Qué cambia `patches/0003-sigtar-streamed-reads.patch`
+
+Las capas leídas por rango desde su dirección (los FlatGeobuf del catálogo, y las de un mapa
+abierto desde el geoportal) a veces **no se dibujaban nunca**: el navegador traía todos los
+datos, la capa seguía marcada en el panel, y no aparecía en ninguna vista. También dejaban de
+verse capas ya dibujadas al añadir otra. Pasaba en cerca de 1 de cada 4 capas añadidas, siempre
+que el mapa tuviera una capa de teselas (el mapa base OpenFreeMap ya lo es); sin teselas, nunca.
+
+Causa (`crates/ui-egui/src/mapview.rs`, `crates/map/src/source.rs`): con teselas, cada cuadro
+asentado se dibuja sobre una copia del mapa. La copia comparte con el mapa la lectura en curso de
+cada capa, y la primera que la consulta se queda con el resultado. Si era la copia, el mapa
+esperaba para siempre una lectura que ya no iba a llegar y no volvía a pedir la vista. Con el
+parche:
+
+- La vista se lee en el mapa mismo antes de copiarlo, también en vista plana (ya se hacía en
+  vista inclinada): la copia se dibuja en el mismo cuadro y ya no alcanza una lectura terminada.
+- Si aun así otra copia (un paso de deshacer, por ejemplo) toma el resultado, el mapa lo olvida y
+  vuelve a leer, desde los bytes que ya llegaron.
+- Una lectura fallida (un 401 de sesión, un corte de red) ya no deja la capa en blanco en todas
+  las vistas: se vuelve a leer al moverse.
+
+## Qué cambia `patches/0004-sigtar-add-style.patch`
+
+`ui.addUrl` acepta dos parámetros más desde la página:
+
+- `renderer` y `labels`, con la forma que llevan en un proyecto, para una capa leída por rango.
+  La página manda el estilo de la capa en el geoportal (`apps/web/components/geo/rustgis/rustgisStyle.ts`,
+  el mismo que usa la API al abrir un mapa). Sin él, RustGIS dibuja un polígono nuevo opaco y tapa
+  todo lo añadido antes.
+- `top: false` para un GeoTIFF: queda bajo las capas del mapa, sobre los mapas base, como en un
+  mapa abierto desde el geoportal (sin el parámetro, RustGIS lo pone encima de todo).
+
+Los tres van declarados en `layer.addUrl` (a donde `ui.addUrl` los pasa): sin eso RustGIS los usa
+igual, pero avisa en la barra de estado «layer.addUrl ignores 'top'…» cada vez que se añade una
+capa desde el catálogo.
+
+Una versión de RustGIS sin el parche ignora los parámetros y se comporta como antes.
+
 Los archivos modificados llevan comentarios «SIGTAR» y los parches se sirven junto a la app en
 `/geo/workspace/app/sigtar-patches/` (Apache-2.0 §4). `LICENSE` y `THIRD-PARTY-LICENSES.txt` de
 RustGIS se sirven tal cual.
