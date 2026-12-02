@@ -54,6 +54,8 @@ next-env.d.ts
 /Isabela_shapefiles.zip
 /Santa_Cruz_Shapefiles_QGIS.zip
 /SIMAT-GAL*.zip
+# Datos de origen del Observatorio Territorial (zip de 14,7 GB y su carpeta extraída)
+/G. DATOS*
 /WhatsApp Video *.mp4
 
 # RustGIS: directorio de trabajo de infra/rustgis/build.sh

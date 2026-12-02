@@ -9,3 +9,5 @@ node_modules
 .next.docker-bak
 README.md
 deploy.sh
+# Datos de origen del Observatorio (14,7 GB): no van al contexto de build
+G. DATOS*
