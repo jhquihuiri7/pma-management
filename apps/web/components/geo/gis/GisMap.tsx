@@ -6,6 +6,7 @@ import "@maplibre/maplibre-gl-leaflet";
 import "leaflet/dist/leaflet.css";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { BASEMAPS } from "./gis-data";
+import { registerLeafletMap, unregisterLeafletMap } from "./exportRegistry";
 import { buildSymbolizer, escapeHtml, labelAnchor, markerSvg, resolveLabelStyle, type ResolvedSymbol } from "./symbology";
 import type { Feature, Geometry, Position } from "geojson";
 import type { GisLayer, GisTool, RasterLayer, IdentifyInfo, FocusFeature } from "./types";
@@ -137,6 +138,8 @@ export default function GisMap({ layers, rasterLayers, basemap, tool = "pan", in
       attributionControl: true,
     });
     mapRef.current = map;
+    const container = containerRef.current;
+    registerLeafletMap(container, map);
 
     basemapRef.current = createBasemapLayer(basemap).addTo(map);
 
@@ -161,9 +164,10 @@ export default function GisMap({ layers, rasterLayers, basemap, tool = "pan", in
     setTimeout(() => map.invalidateSize(), 100);
     setTimeout(() => map.invalidateSize(), 400);
     const ro = new ResizeObserver(() => map.invalidateSize());
-    ro.observe(containerRef.current);
+    ro.observe(container);
     return () => {
       ro.disconnect();
+      unregisterLeafletMap(container);
       map.remove();
       mapRef.current = null;
     };

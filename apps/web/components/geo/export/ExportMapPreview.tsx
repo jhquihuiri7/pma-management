@@ -4,9 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import type { Map as LeafletMap } from "leaflet";
 
 import GisMap from "@/components/geo/gis/GisMap";
+import { leafletMapFor, registerSnapshotSource } from "@/components/geo/gis/exportRegistry";
 import type { GisLayer, RasterLayer } from "@/components/geo/gis/types";
 
 import type { BuilderState } from "./types";
+import { renderVectorBasemap } from "./vectorBasemap";
+
+let previewBasemapCount = 0;
 
 export interface ExportMapBounds {
   north: number;
@@ -54,7 +58,23 @@ export default function ExportMapPreview({ layers, rasterLayers, view, extent, t
     clone.style.height = `${sourceMapElement.clientHeight}px`;
     clone.style.pointerEvents = "none";
     clone.querySelectorAll<HTMLElement>("[id]").forEach((element) => element.removeAttribute("id"));
+    // The PDF redraws the basemap from the live map this copy was taken from.
+    registerSnapshotSource(clone, sourceMapElement);
     host.replaceChildren(clone);
+
+    // A copied WebGL canvas is blank, so the copy would show no basemap. Draw
+    // a MapLibre basemap ("Claro", "Oscuro") into it as SVG, as the PDF does.
+    let cancelled = false;
+    const sourceMap = leafletMapFor(sourceMapElement);
+    if (sourceMap) {
+      renderVectorBasemap(sourceMap, `pv${++previewBasemapCount}`)
+        .then((basemap) => {
+          if (cancelled || !basemap) return;
+          clone.querySelectorAll("canvas.maplibregl-canvas").forEach((canvas) => canvas.remove());
+          clone.insertAdjacentHTML("afterbegin", basemap);
+        })
+        .catch((error: unknown) => console.warn("[geo-export] la vista previa no pudo dibujar el mapa base", error));
+    }
 
     const resize = () => {
       const sourceWidth = Math.max(1, sourceMapElement.clientWidth);
@@ -67,6 +87,7 @@ export default function ExportMapPreview({ layers, rasterLayers, view, extent, t
     const observer = new ResizeObserver(resize);
     observer.observe(host);
     return () => {
+      cancelled = true;
       observer.disconnect();
       clone.remove();
     };
@@ -100,6 +121,7 @@ export default function ExportMapPreview({ layers, rasterLayers, view, extent, t
         src="/imgs/geo/geo_header.png"
         alt=""
         aria-hidden="true"
+        data-export-fallback=""
         style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
       />
       {useCurrentSnapshot ? (

@@ -1,6 +1,9 @@
 import { toPng } from "html-to-image";
 
+import { leafletMapFor } from "@/components/geo/gis/exportRegistry";
+
 import type { Format, Orientation } from "./types";
+import { renderVectorBasemap } from "./vectorBasemap";
 
 export interface PdfExportOptions {
   format: Format;
@@ -24,30 +27,86 @@ function copyDocumentStyles(): string {
     .join("\n");
 }
 
-async function rasterizeInteractiveMaps(source: HTMLElement, clone: HTMLElement): Promise<void> {
+let exportCount = 0;
+
+/**
+ * Map labels draw their halo with a blurred text-shadow, which Chrome turns
+ * into a bitmap when printing. A text outline painted under the fill looks the
+ * same and stays vector.
+ */
+function vectorLabelHalos(root: HTMLElement): void {
+  root.querySelectorAll<HTMLElement>(".map-label > div").forEach((label) => {
+    const shadow = label.style.textShadow;
+    if (!shadow || shadow === "none") return;
+    // Serialised as "rgb(…) 0px 0px 3px, …": the colour, then x, y and blur of the first shadow.
+    const color = /(rgba?\([^)]*\)|#[0-9a-f]{3,8})/i.exec(shadow)?.[1];
+    const blur = Array.from(shadow.matchAll(/(-?[\d.]+)px/g), (match) => Number(match[1]))[2];
+    label.style.textShadow = "none";
+    if (!color || !Number.isFinite(blur) || blur <= 0) return;
+    label.style.setProperty("-webkit-text-stroke", `${Math.round(blur * 1.5 * 10) / 10}px ${color}`);
+    label.style.setProperty("paint-order", "stroke fill");
+  });
+}
+
+/**
+ * Prints the map as the vectors it already is: overlays are Leaflet SVG, markers
+ * are inline SVG and labels are HTML text. Only the MapLibre basemap lives in a
+ * WebGL canvas, which a copy cannot carry; it is redrawn as SVG from the live
+ * map. Raster basemaps and orthophotos print as their tile images. Returns false
+ * when the map can't be printed this way, so the caller takes a picture instead.
+ */
+async function printMapAsVectors(mapNode: HTMLElement, clonedMap: HTMLElement): Promise<boolean> {
+  const source = mapNode.querySelector<HTMLElement>(".leaflet-container");
+  const target = clonedMap.querySelector<HTMLElement>(".leaflet-container");
+  const leaflet = leafletMapFor(source);
+  if (!source || !target || !leaflet) return false;
+  if (source.querySelector("canvas:not(.maplibregl-canvas)")) return false;
+  // The "current view" copy keeps the size the editor map had when it was taken.
+  const size = leaflet.getSize();
+  if (Math.abs(size.x - source.offsetWidth) > 1 || Math.abs(size.y - source.offsetHeight) > 1) return false;
+
+  const basemap = await renderVectorBasemap(leaflet, `vb${++exportCount}`);
+  if (basemap === null && source.querySelector("canvas")) return false;
+  // The preview may hold a basemap drawn earlier; print the one just drawn.
+  target.querySelectorAll("canvas, [data-export-basemap]").forEach((node) => node.remove());
+  if (basemap) target.insertAdjacentHTML("afterbegin", basemap);
+  clonedMap.querySelectorAll("[data-export-fallback]").forEach((node) => node.remove());
+  vectorLabelHalos(target);
+  return true;
+}
+
+async function rasterizeMap(mapNode: HTMLElement, clonedMap: HTMLElement): Promise<void> {
+  try {
+    const dataUrl = await toPng(mapNode, {
+      cacheBust: true,
+      backgroundColor: "#e8edf1",
+      pixelRatio: 2,
+    });
+    const image = document.createElement("img");
+    image.src = dataUrl;
+    image.alt = "Mapa cartográfico";
+    image.style.cssText = "display:block;width:100%;height:100%;object-fit:cover";
+    clonedMap.replaceChildren(image);
+  } catch {
+    // External Leaflet tiles may not expose CORS headers. In that case the
+    // cloned Leaflet DOM stays in place so the browser can still print its
+    // cached tile images instead of substituting unrelated cartography.
+  }
+}
+
+async function prepareInteractiveMaps(source: HTMLElement, clone: HTMLElement): Promise<void> {
   const sourceMaps = Array.from(source.querySelectorAll<HTMLElement>("[data-export-map]"));
   const clonedMaps = Array.from(clone.querySelectorAll<HTMLElement>("[data-export-map]"));
 
   await Promise.all(sourceMaps.map(async (mapNode, index) => {
     const clonedMap = clonedMaps[index];
     if (!clonedMap || mapNode.dataset.exportMap === "image") return;
-
     try {
-      const dataUrl = await toPng(mapNode, {
-        cacheBust: true,
-        backgroundColor: "#e8edf1",
-        pixelRatio: 2,
-      });
-      const image = document.createElement("img");
-      image.src = dataUrl;
-      image.alt = "Mapa cartográfico";
-      image.style.cssText = "display:block;width:100%;height:100%;object-fit:cover";
-      clonedMap.replaceChildren(image);
-    } catch {
-      // External Leaflet tiles may not expose CORS headers. In that case the
-      // cloned Leaflet DOM stays in place so the browser can still print its
-      // cached tile images instead of substituting unrelated cartography.
+      if (await printMapAsVectors(mapNode, clonedMap)) return;
+    } catch (error) {
+      console.warn("[geo-export] el mapa no se pudo imprimir como vectores; se usa una imagen", error);
     }
+    await rasterizeMap(mapNode, clonedMap);
   }));
 }
 
@@ -108,7 +167,7 @@ export async function exportMapPdf(sheet: HTMLElement, options: PdfExportOptions
     clone.style.outline = "none";
     clone.removeAttribute("aria-label");
     clone.querySelectorAll<HTMLElement>("[data-editor-chrome]").forEach((node) => node.remove());
-    await rasterizeInteractiveMaps(sheet, clone);
+    await prepareInteractiveMaps(sheet, clone);
 
     const [width, height] = pageDimensions(options.format, options.orientation);
     const styles = copyDocumentStyles();
@@ -131,6 +190,8 @@ export async function exportMapPdf(sheet: HTMLElement, options: PdfExportOptions
             html, body { width: ${width}mm; height: ${height}mm; margin: 0; padding: 0; background: #fff; }
             body { overflow: hidden; font-family: Inter, ui-sans-serif, system-ui, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
             [data-export-sheet] { transform: none !important; box-shadow: none !important; }
+            /* Leaflet blends tiles with plus-lighter, which PDF lacks: Chrome would rasterise the whole map around it. */
+            .leaflet-container img.leaflet-tile { mix-blend-mode: normal !important; }
           </style>
         </head>
         <body>${clone.outerHTML}</body>
