@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import defaultdict
 from datetime import date
 
@@ -38,6 +39,10 @@ TASAS = [
     ("SEG-01", "AUX-HOM", 100000, ("provincia", "canton"), "Homicidios intencionales por cada 100.000 habitantes."),
 ]
 TOTAL_DESDE_DESAG = {"GOB-04": "organismo", "ECO-09": "tipo_unidad"}
+# Saldos (stocks): cuántos hay en una fecha, no cuántos ocurrieron. Sumar los 12 meses
+# multiplica el valor por 12 (ECO-03 2023 daba 108.608 contribuyentes en vez de 9.342):
+# el valor anual de un saldo es el del cierre del año.
+SALDOS = {"ECO-03", "INC-02", "INC-04", "SAL-06"}
 
 
 def _vigentes(cur, indicadores) -> pd.DataFrame:
@@ -75,7 +80,8 @@ def calcular(cur) -> Resultado:
     cur.execute("SELECT codigo, agregacion, periodicidad FROM obs_indicadores")
     meta = {c: (a, p) for c, a, p in cur.fetchall()}
     mensuales_suma = [c for c, (a, p) in meta.items() if a == "suma" and p.lower().startswith("mensual")]
-    v = _vigentes(cur, necesarios | set(mensuales_suma))
+    trimestrales = [c for c, (a, p) in meta.items() if a == "suma" and p.lower().startswith("trimestral")]
+    v = _vigentes(cur, necesarios | set(mensuales_suma) | set(trimestrales) | SALDOS)
     pob = _poblacion(v)
     nivel = {T.PROVINCIA: "provincia", **{c: "canton" for c in T.CANTONES}, **{p: "parroquia" for p in T.PARROQUIAS}}
 
@@ -159,11 +165,12 @@ def calcular(cur) -> Resultado:
                         nota="Suma de: " + ", ".join(sorted(x.split("=", 1)[1] for x in g["clave"])) + ".")
 
     # 7. Totales anuales de series mensuales (12 meses publicados, sin total de la fuente).
-    m = v[(v["ind"].isin(mensuales_suma)) & (v["tipo"] == "mes") & v["valor"].notna()].copy()
+    #    Los saldos no se suman: su valor anual es el de diciembre (7b).
+    anuales = v[(v["tipo"] == "anio")][["ind", "terr", "ini", "clave"]]
+    existentes = {(r.ind, r.terr, r.ini.year, r.clave) for r in anuales.itertuples()}
+    m = v[(v["ind"].isin(mensuales_suma)) & ~v["ind"].isin(SALDOS) & (v["tipo"] == "mes") & v["valor"].notna()].copy()
     if len(m):
         m["anio"] = m["ini"].map(lambda d: d.year)
-        anuales = v[(v["tipo"] == "anio")][["ind", "terr", "ini", "clave"]]
-        existentes = {(r.ind, r.terr, r.ini.year, r.clave) for r in anuales.itertuples()}
         for (ind, terr, anio, clave), g in m.groupby(["ind", "terr", "anio", "clave"]):
             if (ind, terr, anio, clave) in existentes or g["ini"].nunique() != 12:
                 continue
@@ -171,6 +178,47 @@ def calcular(cur) -> Resultado:
             res.agregar(ind, terr, Periodo.anio(int(anio)), float(g["valor"].sum()), desag=desag,
                         calidad="aceptable" if (g["calidad"] == "aceptable").any() else "buena",
                         nota="Suma de los 12 meses publicados (cargados en archivos distintos).")
+
+    # 7b. Saldos: el valor anual es el del último periodo del año (diciembre o el 4.º trimestre).
+    s = v[v["ind"].isin(SALDOS) & v["tipo"].isin(["mes", "trimestre"]) & v["valor"].notna()].copy()
+    if len(s):
+        s["anio"] = s["fin"].map(lambda d: d.year)
+        cierre = s[s["fin"].map(lambda d: d.month == 12 and d.day == 31)]
+        for r in cierre.itertuples():
+            if (r.ind, r.terr, r.anio, r.clave) in existentes:
+                continue
+            etiqueta = "diciembre" if r.tipo == "mes" else "el cuarto trimestre"
+            res.agregar(r.ind, r.terr, Periodo.anio(int(r.anio)), float(r.valor), desag=r.desag or {},
+                        calidad=r.calidad if r.calidad in ("buena", "aceptable", "baja") else "buena",
+                        nota=f"Saldo al cierre del año (valor de {etiqueta}); no es una suma de meses.")
+
+    # 8. Totales anuales de series trimestrales que se suman (4 trimestres publicados).
+    trimestrales_suma = [c for c, (a, p) in meta.items() if a == "suma" and p.lower().startswith("trimestral")
+                         and c not in SALDOS]
+    t = v[v["ind"].isin(trimestrales_suma) & (v["tipo"] == "trimestre") & v["valor"].notna()].copy()
+    if len(t):
+        t["anio"] = t["ini"].map(lambda d: d.year)
+        partes_anuales: dict = defaultdict(list)   # (ind, terr, año) → [(valor, calidad)] de las partes de TOTAL_DESDE_DESAG
+        for (ind, terr, anio, clave), g in t.groupby(["ind", "terr", "anio", "clave"]):
+            if (ind, terr, anio, clave) in existentes or g["ini"].nunique() != 4:
+                continue
+            cal = "aceptable" if (g["calidad"] == "aceptable").any() else "buena"
+            res.agregar(ind, terr, Periodo.anio(int(anio)), float(g["valor"].sum()), desag=g["desag"].iloc[0] or {},
+                        calidad=cal, nota="Suma de los 4 trimestres publicados.")
+            dim = TOTAL_DESDE_DESAG.get(ind)
+            if dim and re.fullmatch(rf"{dim}=[^|]+", clave):
+                partes_anuales[(ind, terr, anio)].append((float(g["valor"].sum()), cal))
+        # El total anual de una serie que solo se publica por partes (mipymes + artesanos):
+        # la suma de las partes anuales de arriba (el paso 6 solo ve lo ya publicado).
+        for (ind, terr, anio), partes in partes_anuales.items():
+            dim = TOTAL_DESDE_DESAG[ind]
+            todas = t[(t["ind"] == ind) & (t["terr"] == terr) & (t["anio"] == anio)
+                      & t["clave"].str.fullmatch(rf"{dim}=[^|]+")]["clave"].nunique()
+            if (ind, terr, anio, "") in existentes or len(partes) != todas:
+                continue  # alguna parte no tiene los 4 trimestres: el total quedaría corto
+            res.agregar(ind, terr, Periodo.anio(int(anio)), sum(x for x, _ in partes),
+                        calidad="aceptable" if any(c == "aceptable" for _, c in partes) else "buena",
+                        nota=f"Suma de los 4 trimestres publicados de: {TOTAL_DESDE_DESAG[ind]} ({len(partes)} partes).")
     res.filas_leidas = res.filas_validas = len(v)
     return res
 

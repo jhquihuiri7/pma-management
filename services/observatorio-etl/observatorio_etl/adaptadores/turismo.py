@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from ..lectura import columna, hojas, leer_excel
+from ..lectura import EXT_EXCEL, columna, extension, hojas, leer, leer_excel
 from ..periodos import Periodo, a_fecha
 from ..resultado import emitir, ubicar
 from ..texto import a_numero, norm
@@ -37,13 +37,24 @@ def _corte(ctx: Contexto, df: pd.DataFrame, c_fecha: str | None) -> Periodo:
 
 def _base(ctx: Contexto, hoja_preferida: str | None = None):
     res = ctx.res
-    nombres = hojas(ctx.ruta)
+    esperadas = ["RUC", "PROVINCIA", "CANTON", "PARROQUIA"]
+    if extension(ctx.ruta) in EXT_EXCEL:
+        tablas = (leer_excel(ctx.ruta, hoja=h, esperadas=esperadas) for h in hojas(ctx.ruta))
+    else:  # el catastro también se publica en CSV
+        tablas = iter([leer(ctx.ruta, esperadas=esperadas)])
     hoja = None
-    for h in nombres:
-        t = leer_excel(ctx.ruta, hoja=h, esperadas=["RUC", "PROVINCIA", "CANTON", "PARROQUIA"])
+    vistas = []
+    for t in tablas:
+        vistas.extend(t.df.columns)
         if columna(t.df, "Actividad / Modalidad", obligatoria=False) and columna(t.df, "Provincia", obligatoria=False):
-            hoja = h
+            hoja = t.hoja or "csv"
             break
+    if hoja is None and not any(c for c in vistas if str(c).strip().upper() == "RUC"):
+        # P. ej. «base-de-datos-de-catastro-de-organizaciones-sociales_*.csv» de la Secretaría de Pueblos
+        # (registro de trámites: NÚMERO, FECHA, QUIPUX, REMITENTE): no es un catastro turístico.
+        res.no_aplica("El archivo no es un catastro turístico (no trae RUC ni actividad turística): no corresponde a "
+                      "esta fuente.")
+        return None
     if hoja is None:
         res.error("estructura", "No se encontró la hoja con el detalle del catastro (columnas RUC, Provincia, "
                   "Actividad / Modalidad). Las hojas de tablas dinámicas no se usan.")
@@ -79,7 +90,8 @@ def _base(ctx: Contexto, hoja_preferida: str | None = None):
 
 
 @fuente("mintur_catastro", "MINTUR / BanEcuador", "Catastro nacional de establecimientos turísticos",
-        r"CATASTRO.*(NACIONAL|BANECUADOR)|CATASTRO TURISTICO/", ["TUR-06"], periodicidad="Quincenal / corte")
+        r"^(?!.*ORGANIZACIONES.SOCIALES).*(CATASTRO.*(NACIONAL|BANECUADOR)|CATASTRO TURISTICO/)", ["TUR-06"],
+        periodicidad="Quincenal / corte")
 def catastro(ctx: Contexto) -> None:
     df = _base(ctx)
     if df is None or df.empty:

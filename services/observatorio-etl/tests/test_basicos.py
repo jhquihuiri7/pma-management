@@ -104,5 +104,7 @@ def test_deteccion_y_documentacion():
     assert detectar("EDUCACION/2_MINEDUC_RegistrosAdministrativos_2024-2025Inicio.csv").codigo == "mineduc_inicio"
     assert detectar("SRI/SRI_Diccionario_Recaudacion.xlsx") is None
     assert es_documentacion("x/abg_vacunacionperros_dd_2025febrero.ods")
+    assert es_documentacion("SRI/SRI_Recaudacion_PM.xlsx")  # ficha de metadatos
+    assert not es_documentacion("MDI/mdi_detenidosaprehendidos_pm_2019_2025.xlsx")  # «_pm_» con datos
     assert detectar("PRESIDENCIA/vivienda.xlsx").codigo == "snp_vivienda"
     assert norm("  Galápagos  ") == "GALAPAGOS"

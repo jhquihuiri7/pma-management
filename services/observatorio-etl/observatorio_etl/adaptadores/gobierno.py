@@ -9,7 +9,7 @@ from .. import territorio as T
 from ..lectura import columna, hojas, leer, leer_excel
 from ..periodos import Periodo, a_fecha, anio_desde_texto
 from ..resultado import emitir, emitir_tabla, ubicar
-from ..texto import a_numero, norm
+from ..texto import a_entero_texto, a_numero, norm
 from . import Contexto, fuente
 
 
@@ -20,9 +20,9 @@ def ico(ctx: Contexto) -> None:
     df = leer(ctx.ruta, esperadas=["periodo", "dpa_inec"]).df
     res.filas_leidas = len(df)
     if "GADP" in norm(ctx.nombre) or "PROVINCIAL" in norm(ctx.ruta):
-        res.info("sin_gad_provincial", "Galápagos no tiene GAD provincial (el CGREG cumple ese rol y el CNC no lo evalúa): "
-                 "el ICO provincial no aplica.")
-        df = df.iloc[0:0]
+        res.no_aplica("Galápagos no tiene GAD provincial (el CGREG cumple ese rol y el CNC no lo evalúa): el ICO "
+                      "provincial no aplica y el archivo no se carga.")
+        return
     c_dpa = columna(df, "dpa_inec", obligatoria=False)
     if c_dpa is None:
         if not res.incidencias:
@@ -38,7 +38,7 @@ def ico(ctx: Contexto) -> None:
     ejes = {"Planificación": ("eje_planificacion", "ico_cpd_vte_1", "cpd_vte_1"),
             "Gestión financiera": ("eje_financiero", "ico_cgf_vte_2", "cgf_vte_2"),
             "Participación ciudadana": ("eje_participacion_ciud", "ico_cpc_vte_3", "cpc_vte_3")}
-    filas = []
+    filas, no_reporto = [], []
     for i, f in df.iterrows():
         if pd.isna(f["ico"]) or not anio[i]:
             continue
@@ -48,9 +48,16 @@ def ico(ctx: Contexto) -> None:
             c = columna(df, *cands, obligatoria=False)
             if c:
                 v = a_numero(pd.Series([f[c]])).iloc[0]
+                if pd.notna(v) and abs(float(v) - 99.99) < 1e-6:
+                    # Diccionario del CNC: 99,99 = el GAD no reportó ese eje.
+                    no_reporto.append([f["_canton"], p.etiqueta, eje])
+                    continue
                 if pd.notna(v):
                     filas.append({"territorio": f["_canton"], "periodo": p, "valor": float(v), "desag": {"eje": eje}})
     res.filas_validas = len(df)
+    if no_reporto:
+        res.info("no_reporto", f"{len(no_reporto)} ejes con el código 99,99 («el GAD no reportó», según el diccionario del "
+                 "CNC): no se publican como valor.", len(no_reporto), no_reporto)
     emitir_tabla(res, filas, "GOB-01", nota="Suma de los tres ejes del ICO (escala del CNC). No se promedia a nivel provincial.")
 
 
@@ -102,6 +109,15 @@ def cnii(ctx: Contexto) -> None:
         no = df[c_ex].map(norm).eq("NO")
         res.descartar("no_conformado", int(no.sum()), "Consejos registrados como no existentes.", "info")
         df = df[~no].copy()
+    # El directorio de juntas trae una fila por MIEMBRO (Galápagos: 7 filas para 3 juntas): se
+    # cuenta cada organismo una vez por cantón.
+    c_nombre = columna(df, "Nombre_JCPD" if tipo == "Junta" else "Nombre_CCPD", obligatoria=False)
+    if c_nombre:
+        antes = len(df)
+        df = df.assign(_org=df[c_nombre].map(norm)).drop_duplicates(["_canton", "_org"])
+        if antes > len(df):
+            res.info("filas_por_miembro", f"{antes} filas para {len(df)} organismos: el directorio trae una fila por "
+                     "miembro; se cuenta cada organismo una vez.", antes - len(df))
     anio = anio_desde_texto(ctx.nombre)
     df["_periodo"] = [Periodo.anio(anio)] * len(df)
     df["organismo"] = "Consejo cantonal" if tipo == "Consejo" else "Junta cantonal"
@@ -145,16 +161,23 @@ def mintel(ctx: Contexto) -> None:
     res = ctx.res
     df = leer(ctx.ruta, esperadas=["PROVINCIA (texto)", "Código de Cantón - DPA (texto)"]).df
     res.filas_leidas = len(df)
-    c_cant = columna(df, "Código de Cantón - DPA (texto)", "Código de Cantón")
-    df["_canton"] = df[c_cant].map(T.canton_por_codigo)
+    # 2020 usa «Código Cantón» y preguntas con código (E1.1, I1, D1…); desde 2022, «Código de
+    # Cantón - DPA (texto)» sin el cero inicial (101) y la pregunta completa como encabezado.
+    c_cant = columna(df, "Código de Cantón - DPA (texto)", "Código de Cantón", "Código Cantón")
+    df["_canton"] = df[c_cant].map(lambda v: T.canton_por_codigo(a_entero_texto(v).zfill(4)) if a_entero_texto(v) else None)
     df = df[df["_canton"].notna()].copy()
-    preguntas = [c for c in df.columns if re.match(r"^\d+(\.\d+)?\.? ¿", str(c).strip())]
+    preguntas = [c for c in df.columns if re.match(r"^\d+(\.\d+)?\.? ¿", str(c).strip())
+                 or re.fullmatch(r"[EIDSV]\d+(\.\d+)*", str(c).strip())]
+    if not preguntas:
+        res.error("estructura", "No se encontraron las columnas de preguntas de madurez (ni «1.1 ¿…» ni E1.1, I1…).")
+        return
+    c_anio = columna(df, "Año de medición (numérico)", "Año de medición", "Año")
     filas = []
     sin_dato = 0
     for _, f in df.iterrows():
         resp = [norm(f[c]) for c in preguntas]
         validas = [r for r in resp if r in ("SI", "NO")]
-        anio = anio_desde_texto(f[columna(df, "Año de medición (numérico)", "Año de medición")])
+        anio = anio_desde_texto(f[c_anio])
         if not validas or not anio:
             sin_dato += 1
             continue
@@ -164,6 +187,12 @@ def mintel(ctx: Contexto) -> None:
                       "calidad": "buena" if len(validas) == len(preguntas) else "aceptable",
                       "nota": "Porcentaje de criterios de madurez cumplidos sobre los respondidos."})
     res.filas_validas = len(df)
+    if sin_dato and not filas:
+        # 2023 y 2024: los tres cantones figuran con N/D. Es un archivo válido sin nada que
+        # publicar para Galápagos, no un error de carga.
+        res.no_aplica(f"La medición de este año no tiene respuestas de los cantones de Galápagos (N/D en los "
+                      f"{sin_dato}): no hay valores que publicar.")
+        return
     if sin_dato:
         res.advertencia("sin_respuestas", f"{sin_dato} cantones de Galápagos no tienen respuestas (N/D) en la medición: "
                         "no se calcula el nivel de madurez.", sin_dato)
@@ -211,7 +240,14 @@ def red_vial(ctx: Contexto) -> None:
             df = df[~orig]
     df = df[df["anio"].notna() & df["km"].notna()].copy()
     df["_periodo"] = df["anio"].map(lambda a: Periodo.anio(int(a)))
-    df["estado"] = df[columna(df, "ESTADO")].map(lambda v: norm(v).capitalize() or None)
-    df["jerarquia"] = df[columna(df, "JERARQUÍA", "JERARQUIA")].map(lambda v: norm(v).capitalize() or None)
+    desags = []
+    # El estado de la vía solo existe desde 2024; 2022 y 2023 traen jerarquía, no estado.
+    for nombre, cands in (("estado", ("ESTADO",)), ("jerarquia", ("JERARQUÍA", "JERARQUIA"))):
+        c = columna(df, *cands, obligatoria=False)
+        if c:
+            df[nombre] = df[c].map(lambda v: norm(v).capitalize() or None)
+            desags.append(nombre)
+        else:
+            res.info(f"sin_{nombre}", f"El archivo no trae la columna {cands[0]}: no se desagrega por {nombre}.")
     res.filas_validas = len(df)
-    emitir(res, df, "CON-06", valor="km", desags=["estado", "jerarquia"], niveles=["provincia"])
+    emitir(res, df, "CON-06", valor="km", desags=desags, niveles=["provincia"])

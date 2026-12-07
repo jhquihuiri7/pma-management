@@ -37,7 +37,8 @@ def procesar_carga(cx, carga: dict) -> str:
         return "con_errores"
     try:
         res = procesar_archivo(ruta, carga["fuente"], nombre=carga["nombre"],
-                               fecha_corte=carga["creada_en"].date() if carga.get("creada_en") else None)
+                               fecha_corte=carga["creada_en"].date() if carga.get("creada_en") else None,
+                               origen=carga.get("origen"))
     except FuenteNoReconocida as e:
         db.marcar_error(cx, carga["id"], str(e))
         return "con_errores"

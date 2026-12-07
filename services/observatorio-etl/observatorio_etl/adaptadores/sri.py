@@ -9,7 +9,7 @@ import pandas as pd
 from .. import territorio as T
 from ..lectura import columna, leer, leer_csv_por_partes
 from ..periodos import Periodo, a_fecha, anio_desde_texto, mes_desde_texto
-from ..resultado import emitir, meses_parciales, ubicar
+from ..resultado import emitir, meses_con_datos, meses_parciales, ubicar
 from ..texto import a_numero, norm
 from . import Contexto, fuente
 
@@ -37,17 +37,21 @@ def _periodo_mensual(res, df, c_anio, c_mes, anio_archivo: int | None = None):
     malos = anios.isna() | meses.isna()
     res.descartar("periodo_invalido", int(malos.sum()), "Filas sin año o mes legibles.")
     if anio_archivo:
+        # Filas de otro año en un archivo anual: si se usaran, reemplazarían el mes ya
+        # publicado con el archivo de su propio año (que trae el mes completo).
         otro = ~malos & (anios != anio_archivo)
         if otro.any():
-            res.advertencia("anio_distinto", f"{int(otro.sum())} filas son de un año distinto al del nombre del "
-                            "archivo; se usan con su propio año.", int(otro.sum()))
+            res.descartar("otro_anio", int(otro.sum()), f"Filas de un año distinto al del archivo ({anio_archivo}): "
+                          "no se usan para no reemplazar los meses del archivo de su año.", "advertencia")
+            malos = malos | otro
     df = df[~malos].copy()
     df["_periodo"] = [Periodo.mes(int(a), int(m)) for a, m in zip(anios[~malos], meses[~malos])]
     return df
 
 
-def _meses_faltantes(res, df, etiqueta: str) -> None:
-    """Avisa si dentro del rango del archivo falta algún mes para Galápagos."""
+def _meses_faltantes(res, df, etiqueta: str, cubiertos: set | None = None) -> None:
+    """Avisa si dentro del rango del archivo falta algún mes para Galápagos. Un mes que el
+    archivo nacional sí cubre no falta: Galápagos no tuvo registros y se publica 0."""
     if df.empty:
         return
     por_anio: dict[int, set[int]] = {}
@@ -56,6 +60,11 @@ def _meses_faltantes(res, df, etiqueta: str) -> None:
     for anio, meses in por_anio.items():
         tope = max(meses)
         faltan = [m for m in range(1, tope + 1) if m not in meses]
+        ceros = [m for m in faltan if cubiertos and Periodo.mes(anio, m) in cubiertos]
+        faltan = [m for m in faltan if m not in ceros]
+        if ceros:
+            res.info("mes_sin_registros", f"{etiqueta} {anio}: Galápagos no tiene registros en los meses "
+                     f"{', '.join(str(m) for m in ceros)}, que el archivo nacional sí cubre: se publican como 0.", len(ceros))
         if faltan:
             res.advertencia("mes_faltante", f"{etiqueta} {anio}: el archivo no trae datos de Galápagos para los meses "
                             f"{', '.join(str(m) for m in faltan)}. El total anual queda como incompleto.", len(faltan))
@@ -93,6 +102,18 @@ def recaudacion(ctx: Contexto) -> None:
         return
     c_v = columna(df, "VALOR_RECAUDADO", "VALOR")
     df = ubicar(res, df, columna(df, "PROVINCIA"), columna(df, "CANTON"), conservar_incoherentes=True)
+    # Filas con provincia Galápagos y cantón vacío o de otra provincia: el SRI las suma a San
+    # Cristóbal (capital provincial) en su tabla por cantón; se hace igual para que los cantones
+    # sumen el total provincial (auditoría 2026-12, M-04).
+    sin_canton = df["_canton"].isna()
+    if sin_canton.any():
+        df.loc[sin_canton, "_canton"] = "2001"
+        # El aviso de ubicar («cuentan solo en el total provincial») ya no es cierto aquí.
+        res.incidencias = [i for i in res.incidencias if i.regla != "territorio_incoherente"]
+        ejemplos = df.loc[sin_canton, columna(df, "CANTON")].astype(str).value_counts().head(5).index.tolist()
+        res.info("canton_capital", f"{int(sin_canton.sum())} registros con provincia Galápagos y cantón vacío o de otra "
+                 "provincia se asignan a San Cristóbal (capital provincial), como en la tabla por cantón del SRI.",
+                 int(sin_canton.sum()), ejemplos)
     df = _periodo_mensual(res, df, columna(df, "ANIO", "AÑO"), columna(df, "MES"), _anio_nombre(ctx.nombre))
     df["valor"] = a_numero(df[c_v])
     nulos = df["valor"].isna()
@@ -172,21 +193,28 @@ def _movimientos(ctx: Contexto, movimiento: str) -> None:
     res = ctx.res
     df = leer(ctx.ruta).df
     res.filas_leidas = len(df)
+    # Meses que cubre el archivo NACIONAL: un mes sin inscripciones en Galápagos (abril de 2020,
+    # en el confinamiento) es un 0 y el año sigue teniendo total (auditoría 2026-12, E-03).
+    anio_archivo = _anio_nombre(ctx.nombre)
+    anios = df[columna(df, "DFC_ANIO_PK")].map(anio_desde_texto)
+    meses = df[columna(df, "DFC_DESCRIPCION_MES")].map(mes_desde_texto)
+    ok = anios.notna() & meses.notna() & ((anios == anio_archivo) if anio_archivo else True)
+    cubiertos = {Periodo.mes(int(a), int(m)) for a, m in zip(anios[ok], meses[ok])}
     df = ubicar(res, df, columna(df, "DESCRIPCION_PROVINCIA"), None)
-    df = _periodo_mensual(res, df, columna(df, "DFC_ANIO_PK"), columna(df, "DFC_DESCRIPCION_MES"),
-                          _anio_nombre(ctx.nombre))
+    df = _periodo_mensual(res, df, columna(df, "DFC_ANIO_PK"), columna(df, "DFC_DESCRIPCION_MES"), anio_archivo)
     df["total"] = a_numero(df[columna(df, "TOTAL")])
     df = df[df["total"].notna()].copy()
     df["sector"] = df[columna(df, "CODIGO_OPERA_FAMILIA")].map(_seccion)
     df["movimiento"] = movimiento
     res.filas_validas = len(df)
-    _meses_faltantes(res, df, movimiento)
+    _meses_faltantes(res, df, movimiento, cubiertos)
     if movimiento == "Inscripciones":
         # El valor principal de ECO-04 son las inscripciones (RUC nuevos).
-        emitir(res, df, "ECO-04", valor="total", desags=["movimiento", "sector"], niveles=["provincia"], anual=True)
+        emitir(res, df, "ECO-04", valor="total", desags=["movimiento", "sector"], niveles=["provincia"], anual=True,
+               cubiertos=cubiertos)
     else:
         emitir(res, df, "ECO-04", valor="total", desags=["movimiento"], cruces=[("movimiento", "sector")],
-               niveles=["provincia"], anual=True, sin_total=True)
+               niveles=["provincia"], anual=True, sin_total=True, cubiertos=cubiertos)
 
 
 @fuente("sri_inscripciones", "SRI", "Inscripciones de RUC por mes", r"SRI_INSCRIPCIONES", ["ECO-04"],
@@ -248,32 +276,73 @@ def ruc(ctx: Contexto) -> None:
         periodicidad="Mensual (archivo anual)")
 def vehiculos(ctx: Contexto) -> None:
     res = ctx.res
-    partes, total = [], 0
+    partes, total, meses_pais = [], 0, []
+    anio_archivo = _anio_nombre(ctx.nombre)
     iterador, _, _ = leer_csv_por_partes(ctx.ruta)
     for parte in iterador:
         total += len(parte)
-        cc = columna(parte, "CANTÓN", "CANTON")
+        cc = columna(parte, "CANTÓN", "CANTON", "Codigo Canton")
         cod = parte[cc].astype(str).str.strip().str.replace(r"\.0$", "", regex=True)
-        partes.append(parte[cod.isin(CANTON_SRI.keys())].assign(_cod=cod))
+        # Cobertura del archivo con las fechas de todo el país: un mes sin vehículos en
+        # Galápagos es un 0, no un mes que falte.
+        meses_pais.append(_fechas_vehiculos(parte, anio_archivo))
+        # Ojo: .assign(_cod=cod) sobre una parte vacía la expandiría al índice de `cod`.
+        mask = cod.isin(list(CANTON_SRI))
+        partes.append(parte[mask].assign(_cod=cod[mask]))
     res.filas_leidas = total
     df = pd.concat(partes) if partes else pd.DataFrame()
+    f_pais = pd.concat(meses_pais) if meses_pais else pd.Series(dtype="datetime64[ns]")
+    if anio_archivo:
+        f_pais = f_pais[f_pais.dt.year == anio_archivo]
+    cubiertos = meses_con_datos(f_pais)
     res.descartar("fuera_galapagos", total - len(df), "Vehículos de otros cantones (no se usan).", "info")
-    if df.empty:
-        return
-    res.info("codigos_sri", "El SRI codifica los cantones de Galápagos como 42001, 42002 y 42003; se tradujeron "
-             "a los códigos DPA 2001, 2002 y 2003.")
-    df["_canton"] = df["_cod"].map(CANTON_SRI)
-    f = a_fecha(df[columna(df, "FECHA COMPRA (DD/MM/AAAA)", "FECHA COMPRA")])
-    fp = a_fecha(df[columna(df, "FECHA PROCESO (DD/MM/AAAA)", "FECHA PROCESO")])
-    df["fecha"] = f.fillna(fp)
-    malos = df["fecha"].isna()
-    res.descartar("fecha_invalida", int(malos.sum()), "Vehículos sin fecha de compra ni de proceso.")
-    df = df[~malos].copy()
-    df["_periodo"] = df["fecha"].map(lambda d: Periodo.mes(d.year, d.month))
-    comb = {"GASOLINA": "Gasolina", "DIESEL": "Diésel", "ELECTRICO": "Eléctrico",
-            "HIBRIDO_GASOLINA_BATERIAS": "Híbrido", "HIBRIDO_DIESEL_BATERIAS": "Híbrido"}
-    df["combustible"] = df[columna(df, "TIPO COMBUSTIBLE")].map(lambda v: comb.get(norm(v), "Otro"))
-    df["clase"] = df[columna(df, "CLASE")].map(lambda v: norm(v).capitalize() or None)
+    if not df.empty:
+        res.info("codigos_sri", "El SRI codifica los cantones de Galápagos como 42001, 42002 y 42003; se tradujeron "
+                 "a los códigos DPA 2001, 2002 y 2003.")
+        df["_canton"] = df["_cod"].map(CANTON_SRI)
+        df["fecha"] = _fechas_vehiculos(df, anio_archivo)
+        malos = df["fecha"].isna()
+        res.descartar("fecha_invalida", int(malos.sum()), "Vehículos sin fecha de proceso ni de compra.")
+        df = df[~malos].copy()
+        if anio_archivo:
+            # Un archivo anual que trae compras de otro año (p. ej. 12 de 2018 en el de 2019) no
+            # puede reemplazar el mes ya publicado con el archivo de ese año: se descartan.
+            otro = df["fecha"].dt.year != anio_archivo
+            res.descartar("otro_anio", int(otro.sum()), f"Vehículos con fecha de otro año en el archivo de "
+                          f"{anio_archivo}: no se usan para no reemplazar los meses del archivo de su año.",
+                          "advertencia", df.loc[otro, "fecha"].dt.strftime("%Y-%m-%d").head(5).tolist())
+            df = df[~otro].copy()
+        df["_periodo"] = df["fecha"].map(lambda d: Periodo.mes(d.year, d.month))
+        comb = {"GASOLINA": "Gasolina", "DIESEL": "Diésel", "ELECTRICO": "Eléctrico",
+                "HIBRIDO_GASOLINA_BATERIAS": "Híbrido", "HIBRIDO_DIESEL_BATERIAS": "Híbrido"}
+        df["combustible"] = df[columna(df, "TIPO COMBUSTIBLE")].map(lambda v: comb.get(norm(v), "Otro"))
+        df["clase"] = df[columna(df, "CLASE")].map(lambda v: norm(v).capitalize() or None)
+        df = df[df["_periodo"].isin(cubiertos)].copy() if cubiertos else df
     res.filas_validas = len(df)
+    parciales = {p: n for p, n in meses_parciales(f_pais, tolerancia_dias=31).items() if p in cubiertos}
     emitir(res, df, "CON-03", desags=["combustible", "clase"], niveles=["provincia", "canton"], anual=True,
-           parciales=meses_parciales(df["fecha"], tolerancia_dias=31))
+           parciales=parciales, cubiertos=cubiertos)
+    if df.empty and cubiertos:
+        res.info("sin_casos", "El archivo no registra vehículos nuevos en Galápagos: se publican ceros.")
+
+
+def _fechas_vehiculos(df: pd.DataFrame, anio_archivo: int | None) -> pd.Series:
+    """Fecha de proceso (matrícula en el SRI) o, si falta, de compra.
+
+    El SRI cuenta los vehículos nuevos del año por la fecha de proceso: todas las filas
+    del archivo anual caen en su año (2020: 11 vehículos; por fecha de compra serían 8,
+    porque 3 se compraron antes). El archivo de 2017 solo trae el mes de adquisición."""
+    c_proc = columna(df, "FECHA PROCESO (DD/MM/AAAA)", "FECHA PROCESO", obligatoria=False)
+    c_compra = columna(df, "FECHA COMPRA (DD/MM/AAAA)", "FECHA COMPRA", obligatoria=False)
+    if c_proc or c_compra:
+        f = a_fecha(df[c_proc]) if c_proc else pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+        return f.fillna(a_fecha(df[c_compra])) if c_compra else f
+    c_mes = columna(df, "Mes Adquisición", "Mes Adquisicion", "Mes registro venta")
+    if not anio_archivo:
+        return pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+    mes = pd.to_numeric(df[c_mes].map(mes_desde_texto), errors="coerce")
+    ok = mes.between(1, 12)
+    salida = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+    if ok.any():
+        salida[ok] = pd.to_datetime(pd.DataFrame({"year": anio_archivo, "month": mes[ok].astype(int), "day": 1}))
+    return salida

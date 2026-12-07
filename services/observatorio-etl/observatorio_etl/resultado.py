@@ -25,6 +25,7 @@ from .texto import norm
 
 MIN_CASOS_PUBLICABLES = 5     # 1 a 4 casos en indicadores sensibles → suprimido
 MIN_CASOS_ESTABLE = 20        # tasas con menos casos → calidad 'baja'
+MAX_SIN_FECHA = 0.05          # más filas sin fecha legible → la carga queda con error
 
 NIVEL_TERRITORIO = {T.PAIS: "pais", T.PROVINCIA: "provincia"}
 NIVEL_TERRITORIO.update({c: "canton" for c in T.CANTONES})
@@ -89,6 +90,13 @@ class Resultado:
     def info(self, regla: str, mensaje: str, filas: int = 0, ejemplos: Iterable = ()) -> None:
         self.incidencias.append(Incidencia("info", regla, mensaje, filas, list(ejemplos)[:5]))
 
+    def no_aplica(self, mensaje: str) -> None:
+        """El archivo es de la fuente pero no tiene datos que correspondan a Galápagos o no son
+        datos (ficha de metadatos, ICO de GAD provinciales): la carga se rechaza con este motivo
+        en vez de quedar «con errores»."""
+        self.meta["no_aplica"] = mensaje
+        self.info("no_aplica", mensaje)
+
     def descartar(self, regla: str, n: int, mensaje: str, severidad: str = "advertencia", ejemplos: Iterable = ()) -> None:
         """Acumula filas descartadas por motivo; al final se vuelve una incidencia por motivo."""
         if n <= 0:
@@ -130,9 +138,17 @@ class Resultado:
             self.incidencias.append(Incidencia(severidad, regla, mensaje, n, self._ejemplos.get(regla, [])))
         self._descartes_cerrados.update(self._descartes)
         self._descartes.clear()
+        # Fechas que no se pudieron leer: si son muchas, el formato cambió (p. ej. «11-Dic-20») y
+        # publicar lo que queda daría un mes o un año con menos casos de los reales.
+        sin_fecha = self._descartes_cerrados.get("fecha_invalida", 0)
+        base = sin_fecha + max(self.filas_validas, 0)
+        if sin_fecha >= 5 and base and sin_fecha / base > MAX_SIN_FECHA:
+            self.error("fechas_ilegibles", f"{sin_fecha} de {base} filas ({sin_fecha / base:.0%}) no tienen una fecha "
+                       "legible: el formato de fecha del archivo no se reconoce. No se publica para no dejar meses "
+                       "incompletos.", sin_fecha)
         if catalogo:
             aplicar_reglas(self, catalogo)
-        if not self.valores and not self.tiene_errores:
+        if not self.valores and not self.tiene_errores and not self.meta.get("no_aplica"):
             self.error("sin_valores", "El archivo no produjo ningún valor para Galápagos. Revise que sea la fuente correcta "
                        "y que contenga filas de la provincia 20.")
 
@@ -186,7 +202,7 @@ def aplicar_reglas(res: Resultado, catalogo: dict) -> None:
                 v.denominador = None
                 v.n_casos = None
                 v.calidad = "suprimido"
-                v.nota = "Celda con menos de 5 casos: se suprime para proteger a las personas."
+                v.nota = NOTA_SUPRIMIDA
                 suprimidos += 1
                 continue
         if meta.get("agregacion") != "suma" and v.n_casos is not None and v.n_casos < MIN_CASOS_ESTABLE \
@@ -199,8 +215,91 @@ def aplicar_reglas(res: Resultado, catalogo: dict) -> None:
                   f"{', '.join(sorted(desconocidos))}.")
     if suprimidos:
         res.info("supresion_celdas", f"{suprimidos} celdas con 1 a 4 casos se publicaron como suprimidas.", suprimidos)
+        complementarias = supresion_complementaria(res, catalogo)
+        if complementarias:
+            res.info("supresion_complementaria", f"{complementarias} celdas más se suprimieron para que las de 1 a 4 casos "
+                     "no se puedan deducir restando del total o sumando las demás.", complementarias)
     if bajos:
         res.info("pocos_casos", f"{bajos} valores calculados con menos de 20 casos quedaron con calidad baja.", bajos)
+
+
+# Una sola nota para la supresión primaria y la complementaria: si se distinguieran, quien
+# descarga el CSV sabría cuál de las celdas suprimidas es la de pocos casos y la despejaría.
+NOTA_SUPRIMIDA = ("Celda suprimida para proteger a las personas: tiene menos de 5 casos o permitiría deducir "
+                  "otra que los tiene.")
+
+
+def _padre_territorial(territorio: str) -> str | None:
+    if territorio in T.CANTONES:
+        return T.PROVINCIA
+    if territorio in T.PARROQUIAS:
+        return T.PARROQUIAS[territorio][0]
+    return None
+
+
+def supresion_complementaria(res: Resultado, catalogo: dict) -> int:
+    """Auditoría 2026-12, E-13: suprimir una celda de 1 a 4 casos no basta si el total del grupo y
+    las demás celdas se publican (homicidios abr-2017: Galápagos 1, San Cristóbal 0, Isabela 0 →
+    Santa Cruz «suprimido» = 1). En cada grupo que suma a un total publicado —los cantones de la
+    provincia, las parroquias de un cantón y las categorías de una desagregación— con una sola celda
+    suprimida —también los meses de un año con total anual publicado— se suprime también la más
+    pequeña de las demás (la menor positiva; un 0 solo si no hay
+    otra), salvo que el total menos las demás dé 5 o más (las partes no suman el total y la resta no
+    despeja nada). Si el total del grupo está suprimido y todas sus partes publicadas, se suprime la
+    menor parte, para que el total no se reconstruya sumando. Se repite hasta que ningún grupo
+    cambie. Solo en indicadores sensibles que se suman (conteos)."""
+    sensibles = {i for i, m in catalogo.items() if m.get("sensible") and m.get("agregacion") == "suma"}
+    celdas: dict[tuple, Valor] = {}
+    for v in res.valores.values():
+        if v.indicador in sensibles:
+            celdas[(v.indicador, v.periodo, v.territorio, clave_desagregacion(v.desag))] = v
+    if not any(v.calidad == "suprimido" for v in celdas.values()):
+        return 0
+    # (clave del total, tipo de grupo) → claves de sus partes. Tres formas de despejar una celda:
+    # territorio (cantones → provincia), categorías (sexo → total) y tiempo (meses → año).
+    grupos: dict[tuple, list[tuple]] = defaultdict(list)
+    for (ind, per, terr, dk), v in celdas.items():
+        clave = (ind, per, terr, dk)
+        padre = _padre_territorial(terr)
+        if padre:
+            grupos[((ind, per, padre, dk), "territorio")].append(clave)
+        for k in v.desag or {}:
+            resto = {kk: vv for kk, vv in v.desag.items() if kk != k}
+            grupos[((ind, per, terr, clave_desagregacion(resto)), "por " + k)].append(clave)
+        if per.tipo == "mes":
+            grupos[((ind, Periodo.anio(per.inicio.year), terr, dk), "meses")].append(clave)
+
+    def suprimir(clave) -> None:
+        c = celdas[clave]
+        c.valor = c.numerador = c.denominador = c.n_casos = None
+        c.calidad = "suprimido"
+        c.nota = NOTA_SUPRIMIDA
+
+    total = 0
+    for _ in range(50):
+        cambios = 0
+        for (clave_total, _), partes in grupos.items():
+            padre = celdas.get(clave_total)
+            if padre is None:
+                continue
+            sup = [p for p in partes if celdas[p].calidad == "suprimido"]
+            libres = [p for p in partes if celdas[p].calidad != "suprimido" and celdas[p].valor is not None]
+            if not libres:
+                continue
+            suma_libres = sum(celdas[p].valor for p in libres)
+            padre_publicado = padre.calidad != "suprimido" and padre.valor is not None
+            # Solo hace falta si la resta (o la suma) deja un número de 1 a 4: cuando las partes no
+            # suman el total (defunciones fuera de la provincia, registros sin parroquia, «sin dato»),
+            # el resto es mayor y no dice de la celda suprimida más de lo que ya se sabe.
+            despejable = padre_publicado and len(sup) == 1 and padre.valor - suma_libres < MIN_CASOS_PUBLICABLES
+            reconstruible = not padre_publicado and not sup and 0 < suma_libres < MIN_CASOS_PUBLICABLES
+            if despejable or reconstruible:
+                suprimir(min(libres, key=lambda p: (celdas[p].valor == 0, celdas[p].valor)))
+                cambios += 1
+        total += cambios
+        if not cambios:
+            break
+    return total
 
 
 def _sumar_nota(actual: str | None, nueva: str) -> str:
@@ -213,7 +312,7 @@ def emitir(res: Resultado, df: pd.DataFrame, indicador: str, *, periodo: str = "
            cruces: Iterable[tuple[str, ...]] = (), niveles: Iterable[str] = ("provincia", "canton", "parroquia"),
            transformar: Callable[[float], float] | None = None, calidad: str = "buena", nota: str | None = None,
            anual: bool = False, solo_total: bool = False, sin_total: bool = False,
-           parciales: dict | None = None) -> int:
+           parciales: dict | None = None, cubiertos: Iterable[Periodo] | None = None) -> int:
     """Agrega `df` (una fila por registro) y emite valores en todos los niveles.
 
     `df` debe traer `_canton` y, si aplica, `_parroquia` (códigos DPA o None),
@@ -221,9 +320,17 @@ def emitir(res: Resultado, df: pd.DataFrame, indicador: str, *, periodo: str = "
     cuenta filas. Con `anual=True` además emite el total anual de una serie
     mensual, marcando los años incompletos. `parciales` = {Periodo: nota} para
     meses que el archivo cubre solo en parte (quedan como 'aceptable').
+
+    `cubiertos`: los meses que el archivo cubre (en un archivo nacional, los meses
+    con registros en cualquier provincia). Un mes cubierto sin registros de
+    Galápagos es un 0 real, no un dato faltante: se emite 0 en la provincia y en
+    cada cantón, y cuenta para decidir si el año está completo.
     """
-    if df.empty:
+    cubiertos = {p for p in (cubiertos or ()) if p.tipo == "mes"}
+    if df.empty and not cubiertos:
         return 0
+    if df.empty:
+        df = pd.DataFrame({periodo: pd.Series([], dtype=object), "_canton": pd.Series([], dtype=object)})
     desags = list(desags)
     grupos = [()] if solo_total else [()] + [(d,) for d in desags] + [tuple(c) for c in cruces]
     if sin_total:  # el total ya lo emitió otra llamada (p. ej. otra base de cálculo)
@@ -243,11 +350,13 @@ def emitir(res: Resultado, df: pd.DataFrame, indicador: str, *, periodo: str = "
         trabajo["_v"] = 1.0
     emitidos = 0
     series = [(periodo, None)]
+    meses_por_anio: Counter = Counter()
     if anual:
         trabajo["_anio"] = trabajo[periodo].map(lambda p: Periodo.anio(p.inicio.year))
-        completos = trabajo[periodo][~trabajo[periodo].isin(list((parciales or {}).keys()))]
-        meses = completos.groupby(completos.map(lambda p: p.inicio.year)).nunique()
-        series.append(("_anio", meses.to_dict()))
+        meses_set = (set(trabajo[periodo]) | cubiertos) - set((parciales or {}).keys())
+        meses_por_anio = Counter(p.inicio.year for p in meses_set if p.tipo == "mes")
+        series.append(("_anio", dict(meses_por_anio)))
+    con_total: set = set()   # (periodo, territorio) ya emitidos como total
     for col_periodo, cobertura in series:
         for nivel in niveles:
             cn = col_nivel[nivel]
@@ -289,7 +398,61 @@ def emitir(res: Resultado, df: pd.DataFrame, indicador: str, *, periodo: str = "
                     res.agregar(indicador, terr, per, v, n_casos=int(fila["count"]) if agg != "sum" else None,
                                 desag=desag, calidad=cal, nota=nt)
                     emitidos += 1
+                    if not g:
+                        con_total.add((per, terr))
+    if cubiertos and agg == "sum" and not sin_total:
+        territorios = {"provincia": [T.PROVINCIA], "canton": list(T.CANTONES)}
+        for nivel in niveles:
+            for terr in territorios.get(nivel, []):
+                for mes in sorted(cubiertos):
+                    if (mes, terr) in con_total:
+                        continue
+                    nt = (parciales or {}).get(mes)
+                    res.agregar(indicador, terr, mes, 0.0, calidad="aceptable" if nt else calidad,
+                                nota=nt or "Sin registros en el mes (el archivo cubre el mes a nivel nacional).")
+                    emitidos += 1
+                if anual:
+                    for anio, n in meses_por_anio.items():
+                        per = Periodo.anio(anio)
+                        if n >= 12 and (per, terr) not in con_total:
+                            res.agregar(indicador, terr, per, 0.0, calidad=calidad,
+                                        nota="Sin registros en el año (el archivo cubre los 12 meses).")
+                            emitidos += 1
     return emitidos
+
+
+def meses_con_datos(fechas: pd.Series, umbral: float = 0.10) -> set[Periodo]:
+    """Meses que cubre un archivo NACIONAL: del primer al último mes con registros suficientes.
+
+    En los extremos, un mes con menos de `umbral` × la mediana mensual es una cola de
+    errores de digitación (un 2003 por 2023), no un mes que el archivo cubra. Los
+    meses interiores cuentan aunque tengan pocos registros (abril de 2020, en el
+    confinamiento, casi no tuvo matrículas de vehículos en el país).
+    """
+    f = pd.to_datetime(fechas, errors="coerce").dropna()
+    if f.empty:
+        return set()
+    conteo = f.dt.to_period("M").value_counts()
+    limite = conteo.median() * umbral
+    solidos = [p for p, n in conteo.items() if n >= limite]
+    if not solidos:
+        return set()
+    ini, fin = min(solidos), max(solidos)
+    return {Periodo.mes(p.year, p.month) for p in pd.period_range(ini, fin, freq="M")}
+
+
+def meses_cubiertos(fechas: pd.Series) -> set[Periodo]:
+    """Todos los meses entre la primera y la última fecha de la serie (inclusive)."""
+    f = pd.to_datetime(fechas, errors="coerce").dropna()
+    if f.empty:
+        return set()
+    salida = set()
+    a, m = f.min().year, f.min().month
+    fin = (f.max().year, f.max().month)
+    while (a, m) <= fin:
+        salida.add(Periodo.mes(a, m))
+        a, m = (a + 1, 1) if m == 12 else (a, m + 1)
+    return salida
 
 
 def ubicar(res: Resultado, df: pd.DataFrame, provincia: str | None, canton: str | None,

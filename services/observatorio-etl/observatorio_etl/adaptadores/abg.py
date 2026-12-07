@@ -5,9 +5,9 @@ import pandas as pd
 
 from .. import territorio as T
 from ..lectura import columna, leer
-from ..periodos import Periodo, a_fecha, anio_desde_texto
-from ..resultado import canton_de_isla, emitir, meses_parciales
-from ..texto import a_numero, norm
+from ..periodos import MESES, Periodo, a_fecha, anio_desde_texto
+from ..resultado import canton_de_isla, emitir, meses_cubiertos, meses_parciales
+from ..texto import a_entero_texto, a_numero, norm
 from . import Contexto, fuente
 
 ISLA_POR_CANTON_CABECERA = {"2001": "ISL-SCR", "2002": "ISL-ISA", "2003": "ISL-SCZ"}
@@ -20,8 +20,17 @@ LUGARES_ISLA = {
 
 
 def _codigos(res, df, cp, cc, cq) -> pd.DataFrame:
-    comp = [T.componer_dpa(p, c, q) for p, c, q in zip(df[cp] if cp else [T.PROVINCIA] * len(df), df[cc],
-                                                      df[cq] if cq else [None] * len(df))]
+    # La ABG solo opera en Galápagos: un código de provincia distinto de 20 es un error de
+    # digitación (el archivo de caracoles de 2021 trae «50» en todas las filas). Se usa el 20 y el
+    # cantón y la parroquia del archivo, que sí son de Galápagos.
+    provincias = df[cp].map(lambda v: a_entero_texto(v).zfill(2) if a_entero_texto(v) else "") if cp \
+        else pd.Series([T.PROVINCIA] * len(df), index=df.index)
+    otra = provincias.ne(T.PROVINCIA) & provincias.ne("")
+    if otra.any():
+        res.advertencia("provincia_corregida", "Código de provincia distinto de 20 (Galápagos) en un archivo de la ABG: "
+                        "se toma como Galápagos y se ubica por cantón y parroquia.", int(otra.sum()),
+                        sorted(provincias[otra].unique().tolist())[:5])
+    comp = [T.componer_dpa(T.PROVINCIA, c, q) for c, q in zip(df[cc], df[cq] if cq else [None] * len(df))]
     df = df.copy()
     df["_canton"] = [c for c, _ in comp]
     df["_parroquia"] = [q for _, q in comp]
@@ -39,6 +48,19 @@ def _fechas(res, df, c, minimo="2015-01-01") -> pd.DataFrame:
     df = df[~sin].copy()
     df["_periodo"] = df["fecha"].map(lambda d: Periodo.mes(d.year, d.month))
     return df
+
+
+def _cobertura(nombre: str, fechas: pd.Series) -> set[Periodo]:
+    """Meses que cubre un archivo de campañas de la ABG: de enero al mes del nombre
+    («…_m_2023diciembre» → ene–dic 2023; «…_2021noviembre» → ene–nov 2021) más los meses
+    entre la primera y la última fecha. Un mes cubierto sin filas es un mes sin campañas (0)."""
+    cubiertos = meses_cubiertos(fechas)
+    anio = anio_desde_texto(nombre)
+    if anio:
+        # Nombres completos de mes («ENERO»…); en «enero-diciembre» cuenta el último.
+        mes = max((n for k, n in MESES.items() if len(k) > 3 and k in norm(nombre)), default=12)
+        cubiertos |= {Periodo.mes(anio, m) for m in range(1, mes + 1)}
+    return cubiertos
 
 
 def _anulados(res, df, *cols) -> pd.DataFrame:
@@ -60,12 +82,19 @@ def retenciones(ctx: Contexto) -> None:
     df = _codigos(res, df, columna(df, "LUGAR DE INSPECCIÓN CÓDIGO DE PROVINCIA"),
                   columna(df, "LUGAR DE INSPECCIÓN CÓDIGO DE CANTÓN"), columna(df, "LUGAR DE INSPECCIÓN CÓDIGO DE PARROQUIA"))
     df["_isla"] = df["_canton"].map(ISLA_POR_CANTON_CABECERA)
+    # Los archivos abiertos son solo del puerto de Santa Cruz; la ABG controla también San
+    # Cristóbal, Isabela y Floreana. Un archivo de un solo cantón no es el total provincial.
+    niveles = ["provincia", "canton", "isla"]
+    if df["_canton"].nunique() == 1:
+        niveles = ["canton", "isla"]
+        res.info("cobertura_parcial", "El archivo solo trae un puerto (un cantón): no se publica como total de "
+                 "Galápagos.", len(df))
     df = _fechas(res, df, columna(df, "FECHA"))
     df["tipo_registro"] = df[columna(df, "TIPO DE REGISTRO")].map(lambda v: norm(v).capitalize())
     df["categoria"] = df[columna(df, "CATEGORÍA DEL PRODUCTO")].map(lambda v: norm(v).capitalize() or None)
     df["transporte"] = df[columna(df, "SISTEMA DE TRANSPORTE")].map(lambda v: norm(v).capitalize() or None)
     res.filas_validas = len(df)
-    emitir(res, df, "BIO-01", desags=["tipo_registro", "categoria", "transporte"], niveles=["provincia", "canton", "isla"],
+    emitir(res, df, "BIO-01", desags=["tipo_registro", "categoria", "transporte"], niveles=niveles,
            anual=True, parciales=meses_parciales(df["fecha"], tolerancia_dias=3))
 
 
@@ -126,7 +155,16 @@ def caracol(ctx: Contexto) -> None:
     res.filas_leidas = len(df)
     df = _codigos(res, df, columna(df, "codigo_provincia"), columna(df, "codigo_canton"), columna(df, "codigo_parroquia"))
     df = _fechas(res, df, columna(df, "fecha"))
-    vivos = a_numero(df[columna(df, "total_caracoles_vivos")]).fillna(0)
+    c_vivos = columna(df, "total_caracoles_vivos", obligatoria=False)
+    if c_vivos is None:
+        # 2021: el archivo trae un solo total por jornada, sin separar vivos y muertos.
+        df["_v"] = a_numero(df[columna(df, "total_caracoles")]).fillna(0)
+        res.info("sin_estado", "El archivo no separa caracoles vivos y muertos: se publica solo el total retirado.")
+        res.filas_validas = len(df)
+        emitir(res, df[df["_v"] > 0], "BIO-04", valor="_v", anual=True,
+               nota="Individuos retirados en las jornadas de control (el archivo no separa vivos y muertos).")
+        return
+    vivos = a_numero(df[c_vivos]).fillna(0)
     muertos = a_numero(df[columna(df, "total_caracoles")]).fillna(0)
     # Control: el total de vivos debe ser la suma de sus estadios.
     est = [c for c in df.columns if norm(c).startswith("NUMERO_") and norm(c).endswith("_VIVOS")]
@@ -161,7 +199,7 @@ def esterilizacion(ctx: Contexto) -> None:
                         int(malas.sum()))
     d = pd.concat([df.assign(_v=perros, especie="Perros"), df.assign(_v=gatos, especie="Gatos")])
     res.filas_validas = len(df)
-    emitir(res, d, "BIO-05", valor="_v", desags=["especie"], anual=True)
+    emitir(res, d, "BIO-05", valor="_v", desags=["especie"], anual=True, cubiertos=_cobertura(ctx.nombre, df["fecha"]))
 
 
 @fuente("abg_vacunacion", "ABG", "Vacunación de perros", r"VACUNACIONPERROS|VACUNAS? QUINTUPLES", ["BIO-06"],
@@ -178,7 +216,7 @@ def vacunacion(ctx: Contexto) -> None:
     est = a_numero(df[columna(df, "canino_esterilizado")]).fillna(0)
     df["esterilizado"] = ["Sí" if e > 0 else "No" for e in est]
     res.filas_validas = len(df)
-    emitir(res, df, "BIO-06", desags=["sexo", "esterilizado"], anual=True,
+    emitir(res, df, "BIO-06", desags=["sexo", "esterilizado"], anual=True, cubiertos=meses_cubiertos(df["fecha"]),
            nota="Cada fila es un perro vacunado (primera dosis).")
 
 
@@ -197,6 +235,12 @@ def granjas(ctx: Contexto) -> None:
         return
     fin = Periodo.mes(anio, mes).fin
     df["_periodo"] = [Periodo.corte(fin)] * len(df)
-    df["tipo_produccion"] = df[columna(df, "tipo_produccion")].map(lambda v: norm(v).capitalize() or None)
+    c_tipo = columna(df, "tipo_produccion", obligatoria=False)
+    desags = []
+    if c_tipo:
+        df["tipo_produccion"] = df[c_tipo].map(lambda v: norm(v).capitalize() or None)
+        desags.append("tipo_produccion")
+    else:
+        res.info("sin_tipo_produccion", "El archivo no trae el tipo de producción: se publica solo el total de granjas.")
     res.filas_validas = len(df)
-    emitir(res, df, "BIO-07", desags=["tipo_produccion"])
+    emitir(res, df, "BIO-07", desags=desags)

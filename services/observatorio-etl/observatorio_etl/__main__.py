@@ -5,6 +5,7 @@
     python -m observatorio_etl detectar CARPETA        # qué adaptador lee cada archivo
     python -m observatorio_etl cargar-carpeta CARPETA [--publicar]
     python -m observatorio_etl derivados
+    python -m observatorio_etl reprocesar [--fuente X …] [--carga ID …] [--renombrar ID=NOMBRE …] [--publicar] [--simular]
     python -m observatorio_etl sincronizar
     python -m observatorio_etl plantilla SALIDA.csv
 """
@@ -150,6 +151,101 @@ def cmd_cargar_carpeta(args) -> None:
     print(resumen)
 
 
+MOTIVO_REPROCESO = "Reprocesada con el ETL corregido (auditoría 2026-12)"
+
+
+def cmd_reprocesar(args) -> None:
+    """Vuelve a procesar con el ETL actual las cargas publicadas y con errores (o las indicadas).
+
+    Cada archivo se procesa en una carga nueva que apunta al mismo archivo del almacenamiento, en
+    el orden en que se publicaron las originales (así se conserva qué carga gana a cuál). Con
+    --publicar, la nueva se publica si quedó validada y la original se retira (publicada) o se
+    rechaza (con errores). Si la nueva queda con errores, una original publicada se mantiene; si
+    queda rechazada (documentación, otra base), la original publicada se retira. Al final se
+    recalculan los derivados. --simular solo lista lo que haría."""
+    from . import db, derivados
+    from .sincronizar import sincronizar
+    cond, params = ["c.estado = ANY(%s)", "c.fuente_codigo <> 'obs_derivados'"], [args.estados.split(",")]
+    if args.fuente:
+        cond.append("c.fuente_codigo = ANY(%s)")
+        params.append(args.fuente)
+    if args.carga:
+        cond.append("c.id::text = ANY(%s)")
+        params.append(args.carga)
+    # --renombrar ID=NOMBRE: el nombre con que se procesa el archivo de esa carga, cuando el
+    # original no trae el periodo (p. ej. «hogares_rs18.csv» de una carpeta sin año, que en
+    # datosabiertos.gob.ec es el conjunto «urs_hogares_2026»). Queda anotado en la observación.
+    renombres = dict(r.split("=", 1) for r in (args.renombrar or []))
+    resumen = {"procesadas": 0, "publicadas": 0, "con_errores": 0, "rechazadas": 0, "retiradas": 0, "se_mantienen": 0}
+    with db.conectar() as cx:
+        with cx.cursor() as cur:
+            sincronizar(cur)
+            cx.commit()
+            cur.execute(f"""SELECT c.id, c.fuente_codigo, c.archivo_nombre, c.archivo_ruta, c.sha256, c.bytes, c.estado,
+                                   c.subida_por, c.subida_por_nombre, c.observacion, c.creada_en
+                            FROM obs_cargas c WHERE {' AND '.join(cond)}
+                            ORDER BY coalesce(c.publicada_en, c.creada_en), c.creada_en, c.id""", params)
+            originales = cur.fetchall()
+        log.info("%d cargas a reprocesar", len(originales))
+        for (vid, fuente, nombre, ruta, sha, nbytes, estado_previo, subida_por, subida_nombre, obs, creada_original) in originales:
+            if args.simular:
+                print(f"{estado_previo:<12} {fuente:<22} {nombre}")
+                continue
+            origen = db.origen_de_observacion(obs)
+            obs_nueva = (f"Origen: {origen} — " if origen else "") + f"{MOTIVO_REPROCESO}; reemplaza la carga {vid}."
+            if str(vid) in renombres:
+                obs_nueva += f" Nombre corregido: «{nombre}» → «{renombres[str(vid)]}»."
+                nombre = renombres[str(vid)]
+            with cx.cursor() as cur:
+                # bloqueada_en + 1 intento: si este proceso muere a mitad, el worker la retoma a los 30 min.
+                cur.execute("""INSERT INTO obs_cargas (fuente_codigo, archivo_nombre, archivo_ruta, sha256, bytes, estado,
+                                 subida_por, subida_por_nombre, observacion, bloqueada_en, intentos)
+                               VALUES (%s,%s,%s,%s,%s,'procesando',%s,%s,%s,now(),1) RETURNING id""",
+                            (fuente, nombre, ruta, sha, nbytes, subida_por, subida_nombre, obs_nueva))
+                nid = cur.fetchone()[0]
+            cx.commit()
+            t = time.time()
+            # La fecha de corte de las fuentes sin fecha propia (catastros, naves…) es la de la
+            # subida ORIGINAL del archivo, no la de hoy.
+            estado = procesar_aislado(cx, {"id": nid, "fuente": fuente, "nombre": nombre, "ruta": ruta,
+                                          "creada_en": creada_original, "origen": origen})
+            resumen["procesadas"] += 1
+            nota_vieja = f"{MOTIVO_REPROCESO}: reemplazada por la carga {nid}."
+            with cx.cursor() as cur:
+                if estado == "validada" and args.publicar:
+                    db.publicar(cx, nid, nombre=args.usuario)
+                    resumen["publicadas"] += 1
+                    if estado_previo == "publicada":
+                        cur.execute("""UPDATE obs_cargas SET estado='retirada', retirada_en=now(), observacion=%s
+                                       WHERE id=%s AND estado='publicada'""", (nota_vieja, vid))
+                        resumen["retiradas"] += 1
+                    else:
+                        cur.execute("UPDATE obs_cargas SET estado='rechazada', observacion=%s WHERE id=%s",
+                                    (nota_vieja, vid))
+                elif estado == "rechazada":
+                    resumen["rechazadas"] += 1
+                    if estado_previo == "publicada":
+                        cur.execute("""UPDATE obs_cargas SET estado='retirada', retirada_en=now(), observacion=%s
+                                       WHERE id=%s AND estado='publicada'""",
+                                    (f"{nota_vieja} El archivo no es la base de datos de la fuente.", vid))
+                        resumen["retiradas"] += 1
+                    else:
+                        cur.execute("UPDATE obs_cargas SET estado='rechazada', observacion=%s WHERE id=%s",
+                                    (nota_vieja, vid))
+                elif estado == "con_errores":
+                    resumen["con_errores"] += 1
+                    if estado_previo == "publicada":
+                        resumen["se_mantienen"] += 1  # se conserva lo publicado hasta revisar el error
+                    else:
+                        cur.execute("UPDATE obs_cargas SET estado='rechazada', observacion=%s WHERE id=%s",
+                                    (nota_vieja, vid))
+            cx.commit()
+            log.info("%-22s %-11s → %-11s %5.1fs  %s", fuente, estado_previo, estado, time.time() - t, nombre)
+        if args.publicar and not args.simular:
+            log.info("Derivados: %s", derivados.ejecutar(cx))
+    print(resumen)
+
+
 def cmd_derivados(args) -> None:
     from . import db, derivados
     with db.conectar() as cx:
@@ -192,6 +288,15 @@ def main(argv=None) -> None:
     c.add_argument("--usuario", default="ETL (carga inicial)")
     c.set_defaults(f=cmd_cargar_carpeta)
     sub.add_parser("derivados").set_defaults(f=cmd_derivados)
+    rp = sub.add_parser("reprocesar")
+    rp.add_argument("--fuente", action="append", help="Código de fuente (se puede repetir)")
+    rp.add_argument("--carga", action="append", help="Id de carga (se puede repetir)")
+    rp.add_argument("--renombrar", action="append", help="ID=NOMBRE: procesa esa carga con otro nombre de archivo")
+    rp.add_argument("--estados", default="publicada,con_errores")
+    rp.add_argument("--publicar", action="store_true")
+    rp.add_argument("--simular", action="store_true")
+    rp.add_argument("--usuario", default="ETL (reproceso auditoría 2026-12)")
+    rp.set_defaults(f=cmd_reprocesar)
     sub.add_parser("sincronizar").set_defaults(f=cmd_sincronizar)
     pl = sub.add_parser("plantilla")
     pl.add_argument("salida")

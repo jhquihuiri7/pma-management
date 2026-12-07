@@ -10,7 +10,7 @@ import re
 
 import pandas as pd
 
-from ..lectura import columna, leer
+from ..lectura import columna, leer, leer_csv
 from ..periodos import Periodo, anio_desde_texto
 from ..resultado import emitir, emitir_razon, emitir_tabla, ubicar
 from ..texto import a_numero, norm
@@ -100,11 +100,15 @@ def _capitulo(v: object) -> str | None:
         ["AUX-DEF", "SAL-05"], periodicidad="Anual", url="https://www.ecuadorencifras.gob.ec/")
 def defunciones(ctx: Contexto) -> None:
     res = ctx.res
-    df = leer(ctx.ruta, esperadas=["prov_res", "anio_fall"]).df
+    # La base consolidada (EDG 2020-2024, 1,4 GB de XML) se lee en flujo y solo con estas columnas.
+    df = leer(ctx.ruta, esperadas=["prov_res", "anio_fall"],
+              columnas_usadas=["prov_res", "cant_res", "parr_res", "prov_fall", "cant_fall", "parr_fall",
+                               "anio_fall", "anio_insc", "sexo", "causa"]).df
     res.filas_leidas = len(df)
     c_prov_res = columna(df, "prov_res")
     c_cant_res = columna(df, "cant_res", obligatoria=False)
-    if c_cant_res is None:
+    canton_por_ocurrencia = c_cant_res is None
+    if canton_por_ocurrencia:
         # La base trae solo la provincia de residencia: el cantón se toma del lugar de
         # fallecimiento cuando también es Galápagos (si no, la defunción cuenta solo en la provincia).
         res.info("canton_por_ocurrencia", "La base no trae cantón de residencia: el cantón se asigna por lugar de "
@@ -127,6 +131,13 @@ def defunciones(ctx: Contexto) -> None:
     res.filas_validas = len(df)
     emitir(res, df, "AUX-DEF", desags=["sexo"], niveles=["provincia", "canton"],
            nota="Por residencia habitual del fallecido. " + NOTA_OCURRENCIA)
+    if canton_por_ocurrencia:
+        # La provincia sí es la de residencia; el cantón no (auditoría 2026-12, M-03).
+        for v in res.valores.values():
+            if v.indicador == "AUX-DEF" and v.territorio != T.PROVINCIA:
+                v.nota = ("Residentes de Galápagos que fallecieron en este cantón: la base no trae el cantón de "
+                          "residencia, así que quien falleció fuera de las islas no cuenta en ningún cantón y los "
+                          "cantones no suman el total provincial. " + NOTA_OCURRENCIA)
     c_causa = columna(df, "causa4", "causa", obligatoria=False)
     if c_causa:
         df["grupo_causa"] = df[c_causa].map(_capitulo)
@@ -145,18 +156,34 @@ def defunciones(ctx: Contexto) -> None:
 
 
 def _hechos_inscritos(ctx: Contexto, indicador: str, etiqueta: str) -> None:
+    """Matrimonios y divorcios de residentes: por residencia habitual del contrayente (o
+    divorciado) hombre, que es el criterio de las series 1.2.1 y 1.4.1 del INEC y el de sus
+    tasas de nupcialidad y divorcialidad. Por lugar de inscripción se contaban también las
+    parejas de fuera que se casan o divorcian en Galápagos."""
     res = ctx.res
     df = leer(ctx.ruta, esperadas=["prov_insc", "cant_insc", "anio_insc"]).df
     res.filas_leidas = len(df)
-    df = ubicar(res, df, columna(df, "prov_insc"), columna(df, "cant_insc"), columna(df, "parr_insc", obligatoria=False))
+    c_prov = columna(df, "prov_hab1", obligatoria=False)
+    c_sexo = columna(df, "sexo_1", obligatoria=False)
+    if c_prov and c_sexo:
+        hombre = df[c_sexo].map(_sexo) == "Hombre"
+        res.descartar("sin_contrayente_hombre", int((~hombre).sum()), "Uniones sin un contrayente hombre en la "
+                      "primera posición (parejas de dos mujeres): la serie por residencia del INEC no las cuenta.", "info")
+        df = ubicar(res, df[hombre].copy(), c_prov, columna(df, "cant_hab1"), columna(df, "parr_hab1", obligatoria=False))
+        nota = (f"{etiqueta} de residentes: por residencia habitual del contrayente hombre y año de inscripción "
+                "(criterio de las series por residencia del INEC).")
+    else:
+        res.advertencia("sin_residencia", "La base no trae la residencia de los contrayentes (prov_hab1, sexo_1): "
+                        "se cuenta por lugar de inscripción, que incluye parejas no residentes.")
+        df = ubicar(res, df, columna(df, "prov_insc"), columna(df, "cant_insc"), columna(df, "parr_insc", obligatoria=False))
+        nota = f"{etiqueta} por lugar y año de inscripción (incluye parejas no residentes)."
     df["anio"] = df[columna(df, "anio_insc")].map(anio_desde_texto)
     sin = df["anio"].isna()
     res.descartar("sin_anio", int(sin.sum()), "Registros sin año de inscripción.")
     df = df[~sin].copy()
     df["_periodo"] = df["anio"].map(lambda a: Periodo.anio(int(a)))
     res.filas_validas = len(df)
-    emitir(res, df, indicador, niveles=["provincia", "canton"],
-           nota=f"{etiqueta} por lugar y año de inscripción (criterio de los tabulados del INEC).")
+    emitir(res, df, indicador, niveles=["provincia", "canton"], nota=nota)
 
 
 @fuente("inec_ema", "INEC", "Registro estadístico de matrimonios (EMA)", r"(^|[/_ ])EMA[_ ]|MATRIMONIOS",
@@ -200,3 +227,45 @@ def camas(ctx: Contexto) -> None:
         df["egresos"] = a_numero(df[c_eg])
         emitir(res, df[df["egresos"].notna()], "SAL-08", valor="egresos", desags=["sector"], niveles=["provincia", "canton"],
                nota="Egresos registrados por los establecimientos con internación ubicados en Galápagos.")
+
+
+# Columnas del RAS (diccionario del INEC 2019–2020): K1 total de médicos, K211 enfermeras,
+# K216 enfermeras rurales. El INEC las pondera por jornada (6 horas = 0,75; 4 horas = 0,5),
+# por eso pueden tener decimales: son equivalentes a jornada completa.
+RAS_PROFESIONES = {"k1": "Médicos", "k211": "Enfermeras", "k216": "Enfermeras"}
+
+
+@fuente("inec_ras", "INEC", "Registro estadístico de recursos y actividades de salud (RAS)",
+        r"RECURSOS Y ACTIVIDADES DE SALUD|(^|/)(INEC_)?RAS[ _](19|20)\d\d", ["AUX-PRS"], periodicidad="Anual",
+        url="https://www.ecuadorencifras.gob.ec/actividades-y-recursos-de-salud/")
+def ras(ctx: Contexto) -> None:
+    res = ctx.res
+    anio = anio_desde_texto(ctx.nombre)
+    if not anio:
+        res.error("periodo", "El nombre del archivo debe incluir el año del registro (p. ej. ras_2020.csv).")
+        return
+    # El archivo trae ~1.900 columnas (una por profesión y jornada): solo se leen las que se usan.
+    usadas = {"prov_ubi", "cant_ubi", "parr_ubi", "sector", *RAS_PROFESIONES}
+    if ctx.ruta.lower().endswith(".csv"):
+        df = leer_csv(ctx.ruta, esperadas=["prov_ubi", "cant_ubi", "k1"], usecols=lambda c: str(c).strip().lower() in usadas).df
+    else:
+        df = leer(ctx.ruta, esperadas=["prov_ubi", "cant_ubi", "k1"]).df
+    df.columns = [str(c).strip().lower() for c in df.columns]
+    res.filas_leidas = len(df)
+    faltan = [c for c in RAS_PROFESIONES if c not in df.columns]
+    if faltan:
+        res.error("estructura", f"Faltan las columnas del personal de salud: {', '.join(faltan)}.")
+        return
+    df = ubicar(res, df, "prov_ubi", "cant_ubi", "parr_ubi" if "parr_ubi" in df.columns else None)
+    res.filas_validas = len(df)
+    largo = []
+    for col, profesion in RAS_PROFESIONES.items():
+        parte = df[["_canton", "_parroquia"]].copy()
+        parte["n"] = a_numero(df[col]).fillna(0)
+        parte["profesion"] = profesion
+        largo.append(parte)
+    largo = pd.concat(largo, ignore_index=True)
+    largo["_periodo"] = [Periodo.anio(anio)] * len(largo)
+    emitir(res, largo, "AUX-PRS", valor="n", desags=["profesion"], niveles=["provincia", "canton"],
+           nota="Médicos (todas las especialidades) y enfermeras de los establecimientos de salud ubicados en "
+                "Galápagos, en equivalentes a jornada completa como los calcula el INEC (6 horas = 0,75; 4 horas = 0,5).")

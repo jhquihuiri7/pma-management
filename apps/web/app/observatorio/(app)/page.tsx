@@ -58,7 +58,8 @@ function TarjetaIndicador({ ind, tarjeta, cat, territorio }: { ind: Indicador; t
                     {actual.calidad === "suprimido" ? "Suprimido" : formatoCompacto(actual.valor, ind)}
                   </p>
                   <p className="text-xs text-slate-500">
-                    {unidadVisible(ind.unidad) ? `${unidadVisible(ind.unidad)} · ` : ""}{actual.etiqueta}
+                    {unidadVisible(ind.unidad) ? `${unidadVisible(ind.unidad)} · ` : ""}
+                    {tarjeta?.categoria ? `${tarjeta.categoria} · ` : ""}{actual.etiqueta}
                   </p>
                 </div>
                 <Sparkline valores={tarjeta!.serie.map((s) => s.valor)} />

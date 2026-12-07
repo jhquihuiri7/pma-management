@@ -12,6 +12,9 @@ from __future__ import annotations
 import csv
 import io
 import os
+import re
+import warnings
+import zipfile
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator
 
@@ -21,6 +24,17 @@ from .texto import norm_columna
 
 LIMITES_EXCEL = {1_048_575, 1_048_576, 65_535, 65_536}
 EXT_EXCEL = {".xlsx", ".xlsm", ".xls", ".ods"}
+# Una hoja cuyo XML sin comprimir pasa de este tamaño no cabe en memoria con pandas: la base
+# consolidada de defunciones EDG 2020-2024 trae 1,4 GB de XML y la de detenidos del MDI 0,85 GB.
+# Esas hojas se leen en flujo (openpyxl en modo solo lectura, memoria constante) y, si el
+# adaptador lo indica, solo con las columnas que usa.
+LIMITE_HOJA_EN_MEMORIA = 200_000_000
+
+
+# Avisos de lectura de la carga en curso (filas que el lector tuvo que omitir): el motor los
+# vacía antes de cada archivo y los pasa a la carga como advertencias. Cada carga corre en su
+# propio proceso, así que la lista no se mezcla entre cargas.
+AVISOS: list[str] = []
 
 
 @dataclass
@@ -31,6 +45,7 @@ class Tabla:
     codificacion: str | None = None
     separador: str | None = None
     avisos: list[str] = field(default_factory=list)
+    omitidas: int = 0  # filas con más campos que el encabezado, que el lector salta
 
     @property
     def filas(self) -> int:
@@ -67,13 +82,30 @@ def detectar_separador(ruta: str, codificacion: str) -> str:
         lineas = [f.readline() for _ in range(12)]
     texto = "".join(lineas)
     conteos = {s: sum(l.count(s) for l in lineas if l.strip()) for s in [";", "|", ",", "\t"]}
+    candidato = None
     try:
         dialecto = csv.Sniffer().sniff(texto, delimiters=";|,\t")
         if conteos.get(dialecto.delimiter, 0) > 0:
-            return dialecto.delimiter
+            candidato = dialecto.delimiter
     except csv.Error:
         pass
-    return max(conteos, key=conteos.get)
+    candidato = candidato or max(conteos, key=conteos.get)
+    if not _ancho_constante(lineas, candidato):
+        # Naves 2024 (DIRNEA): un CSV con comas dentro de un CSV con punto y coma. Más comas que
+        # puntos y comas, pero solo el punto y coma da el mismo número de columnas en cada fila.
+        for otro in sorted(conteos, key=conteos.get, reverse=True):
+            if otro != candidato and conteos[otro] and _ancho_constante(lineas, otro):
+                return otro
+    return candidato
+
+
+def _ancho_constante(lineas: list[str], sep: str) -> bool:
+    try:
+        filas = [r for r in csv.reader([l for l in lineas if l.strip()], delimiter=sep)]
+    except csv.Error:
+        return False
+    anchos = {len(r) for r in filas[1:]} if len(filas) > 2 else set()
+    return len(anchos) == 1 and anchos.pop() > 1
 
 
 def _limpiar_columnas(cols: Iterable[object]) -> list[str]:
@@ -127,14 +159,57 @@ def _parece_numero(v: object) -> bool:
 def leer_csv(ruta: str, esperadas: list[str] | None = None, usecols=None, nrows: int | None = None) -> Tabla:
     cod = detectar_codificacion(ruta)
     sep = detectar_separador(ruta, cod)
+    try:
+        tabla = _leer_csv_con(ruta, cod, sep, esperadas, usecols, nrows)
+        if not tabla.omitidas:
+            return tabla
+        # Filas con más campos que el encabezado: el separador de las primeras líneas puede no
+        # ser el del archivo. Si otro lee todas las filas, se usa ese.
+        for otro in (";", "|", "\t", ","):
+            if otro == sep:
+                continue
+            try:
+                alt = _leer_csv_con(ruta, cod, otro, esperadas, usecols, nrows)
+            except (pd.errors.ParserError, csv.Error, ValueError):
+                continue
+            if not alt.omitidas and alt.df.shape[1] > 1 and len(alt.df) >= len(tabla.df):
+                alt.avisos.append(f"Separador «{sep}» descartado al leer el archivo: se usó «{otro}».")
+                return alt
+        n = f"{tabla.omitidas:,}".replace(",", ".")
+        aviso = (f"Se omitieron {n} filas con más campos que el encabezado (separador «{sep}»): "
+                 "revise el archivo; los totales pueden quedar cortos.")
+        tabla.avisos.append(aviso)
+        AVISOS.append(aviso)
+        return tabla
+    except (pd.errors.ParserError, csv.Error):
+        # El separador de las primeras líneas no sirve para todo el archivo (naves 2024: las comillas
+        # de un CSV con comas metido en uno con punto y coma aparecen más abajo). Se prueban los demás.
+        for otro in (";", "|", "\t", ","):
+            if otro == sep:
+                continue
+            try:
+                tabla = _leer_csv_con(ruta, cod, otro, esperadas, usecols, nrows)
+            except (pd.errors.ParserError, csv.Error, ValueError):
+                continue
+            if tabla.df.shape[1] > 1:
+                tabla.avisos.append(f"Separador «{sep}» descartado al leer el archivo: se usó «{otro}».")
+                return tabla
+        raise
+
+
+def _leer_csv_con(ruta: str, cod: str, sep: str, esperadas, usecols, nrows) -> Tabla:
     crudo = pd.read_csv(ruta, sep=sep, encoding=cod, encoding_errors="replace", dtype=str, header=None,
                         nrows=40, keep_default_na=False, on_bad_lines="skip", engine="python")
     fila = _fila_encabezado(crudo, esperadas)
-    df = pd.read_csv(ruta, sep=sep, encoding=cod, encoding_errors="replace", dtype=str, skiprows=fila,
-                     keep_default_na=False, on_bad_lines="warn", low_memory=False, usecols=usecols, nrows=nrows)
+    with warnings.catch_warnings(record=True) as avisos:
+        warnings.simplefilter("always", pd.errors.ParserWarning)
+        df = pd.read_csv(ruta, sep=sep, encoding=cod, encoding_errors="replace", dtype=str, skiprows=fila,
+                         keep_default_na=False, on_bad_lines="warn", low_memory=False, usecols=usecols, nrows=nrows)
+    omitidas = sum(len(re.findall(r"Skipping line \d+", str(a.message))) for a in avisos
+                   if issubclass(a.category, pd.errors.ParserWarning))
     df.columns = _limpiar_columnas(df.columns)
     df = df.loc[:, [c for c in df.columns if not (c.startswith("col") and (df[c] == "").all())]]
-    return Tabla(df=df, fila_encabezado=fila, codificacion=cod, separador=sep)
+    return Tabla(df=df, fila_encabezado=fila, codificacion=cod, separador=sep, omitidas=omitidas)
 
 
 def leer_csv_por_partes(ruta: str, columnas: list[str] | None = None, tamano: int = 300_000) -> tuple[Iterator[pd.DataFrame], str, str]:
@@ -150,8 +225,72 @@ def hojas(ruta: str) -> list[str]:
     return pd.ExcelFile(ruta, engine="calamine").sheet_names
 
 
+def hoja_mas_grande(ruta: str) -> int:
+    """Tamaño en bytes del XML sin comprimir de la hoja más grande de un .xlsx (0 si no aplica)."""
+    if extension(ruta) not in {".xlsx", ".xlsm"}:
+        return 0
+    try:
+        with zipfile.ZipFile(ruta) as z:
+            return max((i.file_size for i in z.infolist()
+                        if i.filename.startswith("xl/worksheets/") and i.filename.endswith(".xml")), default=0)
+    except (zipfile.BadZipFile, OSError):
+        return 0
+
+
+def _vacia(fila) -> bool:
+    return all(v is None or (isinstance(v, str) and not v.strip()) for v in fila)
+
+
+def _leer_excel_en_flujo(ruta: str, hoja: str | int | None, esperadas: list[str] | None,
+                         columnas_usadas: list[str] | None, nrows: int | None) -> Tabla:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(ruta, read_only=True, data_only=True)
+    try:
+        ws = wb[hoja] if isinstance(hoja, str) else wb.worksheets[hoja or 0]
+        filas = ws.iter_rows(values_only=True)
+        primeras: list[list] = []
+        for fila in filas:
+            if not _vacia(fila):
+                primeras.append(list(fila))
+            if len(primeras) >= 30:
+                break
+        ancho = max((len(f) for f in primeras), default=0)
+        muestra = pd.DataFrame([f + [None] * (ancho - len(f)) for f in primeras], dtype=object)
+        enc = _fila_encabezado(muestra.astype(str).where(muestra.notna(), None), esperadas) if len(muestra) else 0
+        nombres = _limpiar_columnas(muestra.iloc[enc].tolist()) if len(muestra) else []
+        if columnas_usadas:
+            claves = [norm_columna(c) for c in columnas_usadas]
+            indices = [i for i, n in enumerate(nombres)
+                       if any(k and (norm_columna(n) == k or norm_columna(n).startswith(k)) for k in claves)]
+        else:
+            indices = list(range(len(nombres)))
+
+        def convertir(f) -> list[str]:
+            return [_celda_a_texto(f[i]) if i < len(f) else "" for i in indices]
+
+        datos = [convertir(f) for f in primeras[enc + 1:]]
+        for fila in filas:
+            if nrows is not None and len(datos) >= nrows:
+                break
+            if not _vacia(fila):
+                datos.append(convertir(fila))
+        df = pd.DataFrame(datos, columns=[nombres[i] for i in indices], dtype=object)
+        if nrows is not None:
+            df = df.head(nrows)
+    finally:
+        wb.close()
+    avisos = [f"Hoja leída en flujo por su tamaño; se conservaron {len(indices)} de {len(nombres)} columnas."]
+    return Tabla(df=df, hoja=hoja if isinstance(hoja, str) else None, fila_encabezado=enc, avisos=avisos)
+
+
 def leer_excel(ruta: str, hoja: str | int | None = 0, esperadas: list[str] | None = None,
-               crudo: bool = False, nrows: int | None = None) -> Tabla:
+               crudo: bool = False, nrows: int | None = None, columnas_usadas: list[str] | None = None) -> Tabla:
+    """Lee una hoja de Excel como texto. `columnas_usadas` (nombres o prefijos, como en
+    `columna`) solo se aplica a las hojas que no caben en memoria: deben estar todas las que el
+    adaptador busca después, o fallará solo con los archivos grandes."""
+    if not crudo and hoja_mas_grande(ruta) > LIMITE_HOJA_EN_MEMORIA:
+        return _leer_excel_en_flujo(ruta, hoja, esperadas, columnas_usadas, nrows)
     try:
         datos = pd.read_excel(ruta, sheet_name=hoja, header=None, dtype=object, engine="calamine", nrows=nrows)
     except Exception:
@@ -161,7 +300,10 @@ def leer_excel(ruta: str, hoja: str | int | None = 0, esperadas: list[str] | Non
     datos = datos.dropna(how="all").dropna(axis=1, how="all").reset_index(drop=True)
     if crudo:
         return Tabla(df=datos, hoja=nombre_hoja)
-    fila = _fila_encabezado(datos.astype(str).where(datos.notna(), None), esperadas)
+    # Solo las primeras filas buscan el encabezado: convertir la hoja entera a texto para eso
+    # duplicaba la memoria de los archivos grandes.
+    cabeza = datos.head(30)
+    fila = _fila_encabezado(cabeza.astype(str).where(cabeza.notna(), None), esperadas)
     df = datos.iloc[fila + 1:].copy()
     df.columns = _limpiar_columnas(datos.iloc[fila].tolist())
     df = df.reset_index(drop=True)
@@ -192,10 +334,34 @@ def _celda_a_texto(v: object) -> str:
     return str(v)
 
 
-def leer(ruta: str, hoja: str | int | None = 0, esperadas: list[str] | None = None) -> Tabla:
+def leer(ruta: str, hoja: str | int | None = 0, esperadas: list[str] | None = None,
+         columnas_usadas: list[str] | None = None) -> Tabla:
     if extension(ruta) in EXT_EXCEL:
-        return leer_excel(ruta, hoja=hoja, esperadas=esperadas)
+        return leer_excel(ruta, hoja=hoja, esperadas=esperadas, columnas_usadas=columnas_usadas)
     return leer_csv(ruta, esperadas=esperadas)
+
+
+def leer_hoja_con(ruta: str, esperadas: list[str | tuple[str, ...]]) -> Tabla | None:
+    """La primera hoja que trae todas las columnas esperadas (una tupla = cualquiera de esos
+    nombres). En los libros de Excel la primera hoja suele ser de metadatos o una lista auxiliar;
+    en un CSV se lee el archivo."""
+    grupos = [(e,) if isinstance(e, str) else tuple(e) for e in esperadas]
+    planas = [n for g in grupos for n in g]
+
+    def completa(t: Tabla) -> bool:
+        return all(columna(t.df, *g, obligatoria=False) for g in grupos)
+
+    if extension(ruta) not in EXT_EXCEL:
+        t = leer_csv(ruta, esperadas=planas)
+        return t if completa(t) else None
+    for h in hojas(ruta):
+        try:
+            t = leer_excel(ruta, hoja=h, esperadas=planas)
+        except Exception:  # noqa: BLE001 — hojas de tabla dinámica o gráficos que no se pueden leer
+            continue
+        if completa(t):
+            return t
+    return None
 
 
 def columnas(ruta: str, esperadas: list[str] | None = None, filas: int = 40) -> list[str]:

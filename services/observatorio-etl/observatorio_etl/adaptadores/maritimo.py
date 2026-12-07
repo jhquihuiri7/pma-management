@@ -1,6 +1,8 @@
 """DIRNEA (Armada): zarpes y arribos, certificados de naves y de gente de mar."""
 from __future__ import annotations
 
+import csv
+
 import pandas as pd
 
 from ..lectura import columna, leer
@@ -63,21 +65,64 @@ def _corte(ctx):
     return Periodo.corte(ctx.fecha_corte)
 
 
-@fuente("dirnea_naves", "DIRNEA", "Certificados estatutarios de naves emitidos", r"CERTIFICADOS.?ESTATUTARIOS.?DE.?NAVES",
+def _csv_anidado(res, df: pd.DataFrame) -> pd.DataFrame:
+    """El archivo de naves 2024 trae las seis primeras columnas como un CSV con comas dentro de
+    un CSV con punto y coma («Provincia,Dirección Regional,…,Uso;;;;;;Fecha de corte», y los
+    valores con coma entre comillas dobles). Esa columna se vuelve a partir con el lector CSV."""
+    for c in list(df.columns):
+        nombres = next(csv.reader([str(c)]))
+        if len(nombres) < 3:
+            continue
+        nombres = [n.strip() for n in nombres]
+        filas = [next(csv.reader([v])) if isinstance(v, str) and v else [] for v in df[c]]
+        malas = sum(len(f) != len(nombres) for f in filas if f)
+        filas = [(f + [""] * len(nombres))[:len(nombres)] for f in filas]
+        partes = pd.DataFrame(filas, columns=nombres, index=df.index)
+        df = pd.concat([partes, df.drop(columns=[c])], axis=1)
+        res.info("csv_anidado", f"La columna «{c[:60]}…» traía {len(nombres)} columnas separadas por comas dentro del "
+                 "archivo separado por punto y coma: se separaron.", int(malas), [])
+    return df
+
+
+def _cortes_archivo(res, ctx, df: pd.DataFrame) -> pd.Series:
+    """El corte de cada fila según la columna «Fecha de corte» del archivo (el de 2024 trae dos:
+    30/6 y 31/12, uno por semestre); si no la trae, el de la carga para todas las filas."""
+    general = _corte(ctx)
+    c = columna(df, "Fecha de corte", obligatoria=False)
+    if not c:
+        return pd.Series([general] * len(df), index=df.index, dtype=object)
+    f = a_fecha(df[c])
+    if f.isna().all():
+        return pd.Series([general] * len(df), index=df.index, dtype=object)
+    sin = f.isna()
+    if sin.any():
+        res.advertencia("sin_fecha_corte", "Filas sin fecha de corte: se les asigna la más reciente del archivo.",
+                        int(sin.sum()))
+        f = f.fillna(f.max())
+    if f.dt.date.nunique() > 1:
+        res.info("varias_fechas_corte", "El archivo trae más de una fecha de corte: se publica un valor por cada una.",
+                 int(f.dt.date.nunique()), sorted({str(x) for x in f.dt.date})[-5:])
+    return f.map(lambda d: Periodo.corte(d.date()))
+
+
+@fuente("dirnea_naves", "DIRNEA", "Certificados estatutarios de naves emitidos", r"CERTIFICADOS.?ESTATUTARIOS.?(DE.?)?NAVES",
         ["CON-05"], periodicidad="Corte")
 def naves(ctx: Contexto) -> None:
     res = ctx.res
     df = leer(ctx.ruta, esperadas=["Provincia", "Capitanía de puerto", "Tipo de Nave"]).df
+    df = _csv_anidado(res, df)
     if columna(df, "Tipo de Nave", obligatoria=False) is None:
         res.error("estructura", "El archivo parece ser el diccionario de datos, no el conjunto de datos.")
         return
     res.filas_leidas = len(df)
     df = _galapagos(res, df)
     df = _isla_capitania(res, df)
-    df["_periodo"] = [_corte(ctx)] * len(df)
-    df["certificado"] = df[columna(df, "Certificado Estatutario Emitido")].map(lambda v: norm(v).capitalize() or None)
+    df["_periodo"] = _cortes_archivo(res, ctx, df)
+    df["certificado"] = df[columna(df, "Certificado Estatutario Emitido", "Certificado Estatutario")].map(
+        lambda v: norm(v).capitalize() or None)
     df["tipo_nave"] = df[columna(df, "Tipo de Nave")].map(lambda v: norm(v).capitalize() or None)
     df["uso"] = df[columna(df, "Uso")].map(lambda v: norm(v).capitalize() or None)
     res.filas_validas = len(df)
-    res.info("sin_fecha", "La base no trae fecha de emisión: se registra como corte a la fecha del archivo.")
+    res.info("sin_fecha", "La base no trae fecha de emisión: se registra con la fecha de corte del archivo o, si no "
+             "la trae, con la de la carga.")
     emitir(res, df, "CON-05", desags=["certificado", "tipo_nave", "uso"], niveles=["provincia", "canton", "isla"])

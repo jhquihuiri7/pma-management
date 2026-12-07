@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -34,6 +35,12 @@ AGOTADA = ("El procesamiento se interrumpió {n} veces sin terminar (el servicio
            "antes de poder anotarlo). Un administrador puede reprocesarla o rechazarla y subir el archivo filtrado.")
 
 
+def origen_de_observacion(observacion: str | None) -> str | None:
+    """La ruta original (carpeta y nombre) de las cargas masivas: «Carga inicial desde <ruta>»."""
+    m = re.match(r"^(?:Carga inicial desde|Origen:)\s+(.+?)(?:\s+—\s.*)?$", (observacion or "").strip())
+    return m.group(1).strip() if m else None
+
+
 def tomar_carga(cx) -> dict | None:
     """Toma la carga pendiente más antigua (o una 'procesando' abandonada hace más de 30 min)."""
     with cx.cursor() as cur:
@@ -44,7 +51,7 @@ def tomar_carga(cx) -> dict | None:
                        WHERE estado='procesando' AND bloqueada_en < now() - interval '30 minutes' AND intentos >= %s""",
                     (AGOTADA.format(n=MAX_INTENTOS), MAX_INTENTOS))
         cur.execute("""
-            SELECT id, fuente_codigo, archivo_nombre, archivo_ruta, creada_en FROM obs_cargas
+            SELECT id, fuente_codigo, archivo_nombre, archivo_ruta, creada_en, observacion FROM obs_cargas
             WHERE (estado = 'pendiente' OR (estado = 'procesando' AND bloqueada_en < now() - interval '30 minutes'))
               AND intentos < %s
             ORDER BY creada_en FOR UPDATE SKIP LOCKED LIMIT 1""", (MAX_INTENTOS,))
@@ -54,7 +61,8 @@ def tomar_carga(cx) -> dict | None:
             return None
         cur.execute("UPDATE obs_cargas SET estado='procesando', bloqueada_en=now(), intentos=intentos+1 WHERE id=%s", (fila[0],))
         cx.commit()
-        return {"id": fila[0], "fuente": fila[1], "nombre": fila[2], "ruta": fila[3], "creada_en": fila[4]}
+        return {"id": fila[0], "fuente": fila[1], "nombre": fila[2], "ruta": fila[3], "creada_en": fila[4],
+                "origen": origen_de_observacion(fila[5])}
 
 
 def marcar_error(cx, carga_id, mensaje: str) -> None:
@@ -126,6 +134,9 @@ def revisar_contra_publicado(cx, carga_id, res: Resultado) -> None:
 def guardar_resultado(cx, carga_id, res: Resultado, fuente: str | None = None) -> str:
     desde, hasta = res.periodo_cubierto()
     estado = "con_errores" if res.tiene_errores else "validada"
+    no_aplica = res.meta.get("no_aplica")
+    if no_aplica and not res.valores and not res.tiene_errores:
+        estado = "rechazada"  # ficha de metadatos, ICO provincial…: no hay nada que publicar
     with cx.cursor() as cur:
         cur.execute("DELETE FROM obs_valores WHERE carga_id=%s", (carga_id,))
         cur.execute("DELETE FROM obs_incidencias WHERE carga_id=%s", (carga_id,))
@@ -142,9 +153,11 @@ def guardar_resultado(cx, carga_id, res: Resultado, fuente: str | None = None) -
                         (carga_id, i.severidad, i.regla, i.mensaje, i.filas, Jsonb(_jsonable(i.ejemplos))))
         cur.execute("""UPDATE obs_cargas SET estado=%s, fuente_codigo=COALESCE(%s, fuente_codigo), version_esquema=%s,
                          periodo_desde=%s, periodo_hasta=%s, filas_leidas=%s, filas_validas=%s, filas_descartadas=%s,
-                         valores=%s, resumen=%s, error=NULL, procesada_en=now(), bloqueada_en=NULL WHERE id=%s""",
+                         valores=%s, resumen=%s, error=NULL, procesada_en=now(), bloqueada_en=NULL,
+                         observacion=CASE WHEN %s::text IS NULL THEN observacion ELSE %s::text END WHERE id=%s""",
                     (estado, fuente or res.fuente, res.version_esquema, desde, hasta, res.filas_leidas, res.filas_validas,
-                     res.filas_descartadas, len(res.valores), Jsonb(_jsonable(res.resumen())), carga_id))
+                     res.filas_descartadas, len(res.valores), Jsonb(_jsonable(res.resumen())),
+                     no_aplica if estado == "rechazada" else None, no_aplica if estado == "rechazada" else None, carga_id))
     cx.commit()
     return estado
 

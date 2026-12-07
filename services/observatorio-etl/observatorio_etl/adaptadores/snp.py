@@ -495,3 +495,57 @@ def reem(ctx: Contexto) -> None:
     res.filas_leidas = res.filas_validas = 1
     emitir_tabla(res, out, "ECO-07")
     res.meta["titulo"] = titulo[:200]
+
+
+@fuente("snp_precios", "SNP / MAG (SIPA)", "Precios mensuales del sector agrícola (paquete SNP)", r"PRECIOS_SECTOR_AGRICOLA",
+        ["ECO-10"], periodicidad="Mensual", url="http://sipa.agricultura.gob.ec/index.php/sipa-estadisticas/estadisticas-economicas")
+def precios(ctx: Contexto) -> None:
+    """Hojas «Histórico …»: una fila por año, mes, provincia, cantón y producto, con el precio
+    por presentación y por kilogramo. Galápagos aparece en pocas hojas (lácteos, pollo) y pocos
+    meses: se publican los productos con precio por kilogramo."""
+    res = ctx.res
+    wb = CalamineWorkbook.from_path(ctx.ruta)
+    partes = []
+    for hoja in wb.sheet_names:
+        if not norm(hoja).startswith("HISTORICO"):
+            continue
+        filas = wb.get_sheet_by_name(hoja).to_python()
+        i_enc = next((i for i, f in enumerate(filas[:30]) if {"ANO", "MES", "PRODUCTO"} <= {norm(c) for c in f}), None)
+        if i_enc is None:
+            continue
+        enc = [str(c) for c in filas[i_enc]]
+        c_kg = next((c for c in enc if "KG" in norm(c)), None)
+        if c_kg is None or not {"PROVINCIA", "CANTON"} <= {norm(c) for c in enc}:
+            continue  # precios nacionales (ponderados) o sin precio por kilogramo
+        df = pd.DataFrame(filas[i_enc + 1:], columns=enc)
+        res.filas_leidas += len(df)
+        df = df[df[columna(df, "Provincia")].map(lambda v: T.es_provincia(v))]
+        if df.empty:
+            continue
+        df = ubicar(res, df, columna(df, "Provincia"), columna(df, "Cantón", "Canton"))
+        df["usd_kg"] = a_numero(df[c_kg].astype(str))
+        c_tipo = columna(df, "Tipo", obligatoria=False)
+        compra = df[c_tipo].map(lambda v: norm(v) == "COMPRA") if c_tipo else pd.Series(False, index=df.index)
+        df["producto"] = [f"{str(p).strip()} (precio de compra)" if c else str(p).strip()
+                          for p, c in zip(df[columna(df, "Producto")], compra)]
+        anio = df[columna(df, "Año")].map(anio_desde_texto)
+        mes = df[columna(df, "Mes")].map(mes_desde_texto)
+        ok = anio.notna() & mes.notna() & df["usd_kg"].notna() & df["_canton"].notna()
+        df = df[ok].copy()
+        df["_periodo"] = [Periodo.mes(int(a), int(m)) for a, m in zip(anio[ok], mes[ok])]
+        partes.append(df[["_periodo", "_canton", "producto", "usd_kg"]])
+    if not partes:
+        res.info("sin_casos", "El paquete no trae precios por kilogramo de Galápagos.")
+        return
+    df = pd.concat(partes, ignore_index=True)
+    res.filas_validas = len(df)
+    nota = "Precio promedio por kilogramo que levanta el MAG (SIPA) en el cantón."
+    canton = df.groupby(["_periodo", "_canton", "producto"], as_index=False)["usd_kg"].mean()
+    filas = [{"territorio": f["_canton"], "periodo": f["_periodo"], "valor": round(float(f["usd_kg"]), 4),
+              "desag": {"producto": f["producto"]}} for _, f in canton.iterrows()]
+    prov = canton.groupby(["_periodo", "producto"], as_index=False).agg(usd_kg=("usd_kg", "mean"), n=("_canton", "nunique"))
+    filas += [{"territorio": T.PROVINCIA, "periodo": f["_periodo"], "valor": round(float(f["usd_kg"]), 4),
+               "desag": {"producto": f["producto"]},
+               "nota": f"Promedio simple de los {int(f['n'])} cantones con precio levantado." if f["n"] > 1 else
+                       "Un solo cantón con precio levantado."} for _, f in prov.iterrows()]
+    emitir_tabla(res, filas, "ECO-10", nota=nota)

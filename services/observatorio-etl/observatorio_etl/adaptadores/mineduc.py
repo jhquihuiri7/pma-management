@@ -5,7 +5,7 @@ import re
 
 import pandas as pd
 
-from ..lectura import columna, leer
+from ..lectura import columna, leer_hoja_con
 from ..periodos import Periodo
 from ..resultado import emitir, emitir_razon, ubicar
 from ..texto import a_numero, norm
@@ -22,9 +22,46 @@ def _anio_lectivo(ctx: Contexto, df: pd.DataFrame) -> Periodo | None:
     return None
 
 
+# La misma categoría se escribe distinto según el año («Educación Ordinaria», «Ordinario»,
+# «Educación Regular»; «Urbanal», «UrbanaINEC»). Se publica una sola grafía por categoría.
+CATEGORIAS = {
+    "tipo_educacion": {"ORDINARIA": "Ordinaria", "ORDINARIO": "Ordinaria", "REGULAR": "Ordinaria",
+                       "ESPECIAL": "Especial", "ESPECIALIZADA": "Especial",
+                       "POPULAR PERMANENTE": "Popular permanente", "PERMANENTE": "Popular permanente"},
+    "area": {"URBANA": "Urbana", "URBANAL": "Urbana", "URBANAINEC": "Urbana", "URBANA INEC": "Urbana",
+             "RURAL": "Rural", "RURALINEC": "Rural", "RURAL INEC": "Rural"},
+    "sostenimiento": {"FISCAL": "Fiscal", "FISCOMISIONAL": "Fiscomisional", "MUNICIPAL": "Municipal",
+                      "PARTICULAR": "Particular", "PARTICULAR LAICO": "Particular",
+                      "PARTICULAR RELIGIOSO": "Particular"},
+}
+
+# Bases de fin de año que el propio MINEDUC publicó incompletas (auditoría 2026-12, M-07):
+# 2014-2015 trae 6.764 estudiantes en Galápagos frente a 7.753 matriculados al inicio.
+FIN_INCOMPLETO = {2014: "La base de fin de año 2014-2015 está incompleta (6.764 estudiantes frente a 7.753 "
+                        "matriculados al inicio): la tasa de abandono no es comparable con los demás años."}
+
+
+def _categoria(res, df: pd.DataFrame, columna_origen: str | None, destino: str) -> None:
+    if not columna_origen:
+        df[destino] = None
+        return
+    dic = CATEGORIAS[destino]
+    crudo = df[columna_origen].map(lambda v: re.sub(r"^EDUCACION ", "", norm(v)))
+    df[destino] = crudo.map(lambda t: dic.get(t, t.capitalize() if t else None))
+    nuevas = sorted({t for t in crudo if t and t not in dic})
+    if nuevas:
+        res.advertencia(f"{destino}_nueva", f"Categorías de {destino.replace('_', ' ')} que no están en el "
+                        "diccionario (se publican tal cual): revisar si son una grafía nueva de una existente.",
+                        len(nuevas), nuevas[:5])
+
+
 def _comunes(ctx: Contexto):
     res = ctx.res
-    tabla = leer(ctx.ruta, esperadas=["AMIE", "PROVINCIA", "COD_PROVINCIA"])
+    # 2019-2020 Inicio trae primero una hoja auxiliar (lista de provincias y cantones).
+    tabla = leer_hoja_con(ctx.ruta, [("AMIE", "Codigo_Institucion", "Código Institución"), "PROVINCIA"])
+    if tabla is None:
+        res.error("estructura", "Ninguna hoja del archivo trae el código AMIE de la institución y la provincia.")
+        return None, None
     df = tabla.df
     res.filas_leidas = len(df)
     periodo = _anio_lectivo(ctx, df)
@@ -59,12 +96,10 @@ def _comunes(ctx: Contexto):
     if incoh.any():
         res.advertencia("sexo_no_cuadra", "Mujeres + hombres no suman el total de estudiantes: se usa el total.",
                         int(incoh.sum()), df.loc[incoh, "amie"].head(5).tolist())
-    c_sost = columna(df, "Sostenimiento", obligatoria=False)
-    df["sostenimiento"] = df[c_sost].map(lambda v: norm(v).capitalize() or None) if c_sost else None
-    c_area = columna(df, "Área", "Area", obligatoria=False)
-    df["area"] = df[c_area].map(lambda v: norm(v).capitalize() or None) if c_area else None
-    c_tipo = columna(df, "Tipo Educación", "Tipo_Educación", "Tipo_Educacion", obligatoria=False)
-    df["tipo_educacion"] = df[c_tipo].map(lambda v: re.sub(r"^EDUCACION ", "", norm(v)).capitalize() or None) if c_tipo else None
+    _categoria(res, df, columna(df, "Sostenimiento", obligatoria=False), "sostenimiento")
+    _categoria(res, df, columna(df, "Área", "Area", obligatoria=False), "area")
+    _categoria(res, df, columna(df, "Tipo Educación", "Tipo_Educación", "Tipo_Educacion", obligatoria=False),
+               "tipo_educacion")
     df["_periodo"] = [periodo] * len(df)
     res.filas_validas = len(df)
     return df, periodo
@@ -127,6 +162,13 @@ def fin(ctx: Contexto) -> None:
                   df.assign(_num=sum(a_numero(df[c]).fillna(0) for c in m), _den=df["est_m"], sexo="Hombre")]
         # Solo la desagregación por sexo: el total ya se emitió con la base completa.
         _solo_desagregado(res, pd.concat(partes))
+    aviso = FIN_INCOMPLETO.get(periodo.anio_inicio)
+    if aviso:
+        for v in res.valores.values():
+            if v.indicador == "EDU-05" and v.calidad != "suprimido":
+                v.calidad = "baja"
+                v.nota = f"{v.nota} {aviso}" if v.nota else aviso
+        res.advertencia("base_incompleta", aviso)
 
 
 def _solo_desagregado(res, sx: pd.DataFrame) -> None:

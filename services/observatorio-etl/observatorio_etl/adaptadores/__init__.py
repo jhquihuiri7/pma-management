@@ -61,8 +61,8 @@ def ruta_normalizada(ruta: str) -> str:
 
 # Diccionarios de datos, metadatos y planes de mejora que acompañan a los conjuntos
 # de datos abiertos: no son datos y nunca se procesan.
-NO_DATOS = re.compile(r"(_DD_|_DD\.|[-_]DICC|DICCIONARIO|METADATO|_METADATA|MANIFEST|DOWNLOADER\.LOG|\.JSON$|\.LOG$|"
-                      r"_PM_[^/]*\.ODS$|\.ODS$)")
+NO_DATOS = re.compile(r"([-_]DD[-_.]|[-_]MD[-_.]|[-_]PM\.(XLSX?|ODS|CSV)$|[-_]DICC|DICCIONARIO|METADATO|_METADATA|MANIFEST|DOWNLOADER\.LOG|\.JSON$|\.LOG$|"
+                      r"_PM_[^/]*\.ODS$|\.ODS$|\.URL\.TXT$|\.PDF$|\.DOCX?$|FICHA.METODOLOGICA)")
 
 
 def es_documentacion(ruta: str) -> bool:
@@ -83,5 +83,5 @@ def detectar(ruta: str) -> Fuente | None:
 # Importar los módulos registra sus fuentes (el orden decide la detección).
 from . import (  # noqa: E402,F401
     cgreg, dpng, turismo, sri, mineduc, inec, riesgos, abg, social, clima, maritimo, gobierno, snp, economia,
-    ambiente, plantilla,
+    ambiente, gad, energia, plantilla,
 )

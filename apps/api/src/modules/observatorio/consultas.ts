@@ -212,12 +212,20 @@ export interface TarjetaPanel {
   actual: ValorVigente | null;
   anterior: ValorVigente | null;
   serie: Array<{ etiqueta: string; inicio: string; valor: number | null; calidad: string }>;
+  /** Si el indicador solo se publica desagregado: la categoría que muestra la tarjeta. */
+  categoria: string | null;
 }
 
 /**
  * Una tarjeta por indicador principal: último valor total publicado para el
  * territorio pedido (o, si no hay a ese nivel, el de la provincia), el anterior
  * comparable y los últimos 12 puntos de la serie para la línea de tendencia.
+ *
+ * Indicadores que no se publican a ese nivel ni más arriba (clima por estación, mareas
+ * por puerto, índices por cantón): la tarjeta muestra el territorio de abajo con los
+ * datos más recientes. Indicadores que solo se publican desagregados (defunciones por
+ * causa, precios por producto): la categoría con la serie más larga y, a igualdad, la
+ * de mayor valor reciente.
  */
 export async function getPanel(territorio: string): Promise<TarjetaPanel[]> {
   // Cadena de respaldo: parroquia → su cantón → provincia (una isla → su cantón → provincia).
@@ -249,6 +257,45 @@ export async function getPanel(territorio: string): Promise<TarjetaPanel[]> {
      ORDER BY b.ind_orden, b.periodo_inicio`,
     [cadena],
   );
+  // Los que no tienen total en la cadena: territorios de abajo o, si solo hay desagregados, una
+  // categoría. Consulta aparte y solo para esos indicadores: recorrer todo lo de abajo para todos
+  // los indicadores es 15 veces más lento.
+  const conTarjeta = new Set(rows.map((r) => String(r.indicador_codigo)));
+  const { rows: principales } = await getPool().query(`SELECT codigo FROM obs_indicadores WHERE tipo = 'principal'`);
+  const faltan = principales.map((r) => String(r.codigo)).filter((c) => !conTarjeta.has(c));
+  if (faltan.length) {
+    const { rows: abajo } = await getPool().query(
+      `WITH RECURSIVE abajo AS (
+         SELECT codigo, 1 AS prof FROM obs_territorios WHERE padre = $2
+         UNION ALL
+         SELECT t.codigo, a.prof + 1 FROM obs_territorios t JOIN abajo a ON t.padre = a.codigo WHERE a.prof < 5
+       ), base AS (
+         SELECT v.*, i.orden AS ind_orden,
+                CASE v.periodo_tipo WHEN 'anio' THEN 1 WHEN 'anio_lectivo' THEN 2 WHEN 'censo' THEN 3 WHEN 'corte' THEN 4
+                     WHEN 'mes' THEN 5 WHEN 'trimestre' THEN 6 WHEN 'semestre' THEN 7 ELSE 8 END AS prio
+         FROM obs_valores_vigentes v JOIN obs_indicadores i ON i.codigo = v.indicador_codigo
+         WHERE v.indicador_codigo = ANY($3)
+           AND (v.territorio_codigo = ANY($1) OR v.territorio_codigo IN (SELECT codigo FROM abajo))
+       ), series AS (
+         SELECT indicador_codigo, territorio_codigo, periodo_tipo, clave, min(prio) AS prio,
+                array_position($1::text[], territorio_codigo) AS pos,
+                (SELECT min(prof) FROM abajo WHERE abajo.codigo = base.territorio_codigo) AS prof,
+                max(periodo_fin) AS fin, count(valor) AS n, (array_agg(valor ORDER BY periodo_fin DESC))[1] AS ultimo
+         FROM base GROUP BY indicador_codigo, territorio_codigo, periodo_tipo, clave
+       ), elegido AS (
+         -- El total antes que una categoría; la cadena antes que lo de abajo; luego los datos
+         -- más recientes, el tipo de periodo, el territorio más alto y la serie más larga.
+         SELECT DISTINCT ON (indicador_codigo) indicador_codigo, territorio_codigo, periodo_tipo, clave
+         FROM series
+         ORDER BY indicador_codigo, (clave <> ''), pos NULLS LAST, fin DESC, prio, prof NULLS FIRST, n DESC,
+                  ultimo DESC NULLS LAST, territorio_codigo, clave
+       )
+       SELECT b.* FROM base b JOIN elegido e USING (indicador_codigo, territorio_codigo, periodo_tipo, clave)
+       ORDER BY b.ind_orden, b.periodo_inicio`,
+      [cadena, territorio, faltan],
+    );
+    rows.push(...abajo);
+  }
   const porIndicador = new Map<string, ValorVigente[]>();
   for (const r of rows) {
     const v = filaAValor(r);
@@ -267,6 +314,7 @@ export async function getPanel(territorio: string): Promise<TarjetaPanel[]> {
       actual,
       anterior,
       serie: serie.slice(-12).map((s) => ({ etiqueta: s.etiqueta, inicio: s.inicio, valor: s.valor, calidad: s.calidad })),
+      categoria: actual?.clave ? Object.values(actual.desagregacion).join(" · ") || null : null,
     };
   });
 }

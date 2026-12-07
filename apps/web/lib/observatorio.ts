@@ -73,6 +73,8 @@ export interface Tarjeta {
   actual: Valor | null;
   anterior: Valor | null;
   serie: Array<{ etiqueta: string; inicio: string; valor: number | null; calidad: Calidad }>;
+  /** Indicador que solo se publica desagregado: la categoría que muestra la tarjeta. */
+  categoria?: string | null;
 }
 
 export interface AvancePg2030 { indicador: "GOB-06"; valor: number | null; semaforo: string | null; anio: number | null; trimestre: number | null; estadoCorte: string | null }

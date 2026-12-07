@@ -84,6 +84,21 @@ def mes_desde_texto(valor: object) -> int | None:
     return None
 
 
+MESES_INGLES = {"JAN": 1, "APR": 4, "AUG": 8, "DEC": 12, "SEPT": 9, "JANUARY": 1, "FEBRUARY": 2, "MARCH": 3,
+                "APRIL": 4, "JUNE": 6, "JULY": 7, "AUGUST": 8, "SEPTEMBER": 9, "OCTOBER": 10, "NOVEMBER": 11,
+                "DECEMBER": 12}
+
+
+def _mes_abreviado(texto: str) -> int | None:
+    """'Dic' → 12, 'Sept' → 9, 'ago' → 8, 'Aug' → 8, 'Diciembre' → 12."""
+    t = norm(texto).replace(".", "")
+    if t in MESES:
+        return MESES[t]
+    if t in MESES_INGLES:
+        return MESES_INGLES[t]
+    return MESES.get(t[:3]) or MESES_INGLES.get(t[:3])
+
+
 def anio_desde_texto(valor: object) -> int | None:
     m = re.search(r"(19|20)\d{2}", str(valor))
     return int(m.group(0)) if m else None
@@ -123,6 +138,15 @@ def a_fecha(serie: pd.Series, dayfirst: bool = True, minimo: date = date(1900, 1
             poner(mk2, anio.astype("string"), dmy[1], dmy[0])
         else:
             poner(mk2, anio.astype("string"), dmy[0], dmy[1])
+    # «11-Dic-20», «28-Sept-20», «22-dic-21», «5 ago 2023»: el mes en letras (español o
+    # inglés). El SRI publicó así los vehículos de 2020 a 2023.
+    dtx = s.str.extract(r"^(\d{1,2})[-/ \.]+([A-Za-zÁÉÍÓÚáéíóú]{3,10})\.?[-/ \.]+(\d{2,4})(?:\D|$)")
+    mk3 = dtx[0].notna() & ~mk & ~mk2
+    if mk3.any():
+        mes_txt = dtx[1].map(lambda t: _mes_abreviado(t) if isinstance(t, str) else None)
+        anio = pd.to_numeric(dtx[2], errors="coerce")
+        anio = anio.where(anio >= 100, anio + 2000)
+        poner(mk3, anio.astype("string"), mes_txt.astype("string"), dtx[0])
     salida = pd.Series(pd.NaT, index=s.index, dtype="datetime64[ns]")
     ok = y.notna() & m.notna() & d.notna() & (y >= minimo.year) & (y <= maximo.year) \
         & m.between(1, 12) & d.between(1, 31)

@@ -2,15 +2,22 @@
 MIES/MDH y Registro Social."""
 from __future__ import annotations
 
+import os
 import re
 
 import pandas as pd
 
-from ..lectura import columna, leer
-from ..periodos import Periodo, anio_desde_texto, mes_desde_texto
+from ..lectura import ColumnaFaltante, columna, leer, leer_hoja_con
+from ..periodos import Periodo, a_fecha, anio_desde_texto, mes_desde_texto
 from ..resultado import emitir, ubicar
 from ..texto import a_numero, norm
 from . import Contexto, fuente
+
+
+def _hoja_con(ruta: str, esperadas: list[str]):
+    """La primera hoja que trae todas las columnas esperadas (la primera suele ser de metadatos)."""
+    t = leer_hoja_con(ruta, esperadas)
+    return t.df if t is not None else None
 
 
 def _anio_archivo(ctx: Contexto) -> int | None:
@@ -28,6 +35,12 @@ def discapacidad(ctx: Contexto) -> None:
     res = ctx.res
     df = leer(ctx.ruta, esperadas=["PROVINCIA", "CANTON", "PARROQUIA", "TIPO DISCAPACIDAD"]).df
     res.filas_leidas = len(df)
+    if columna(df, "Recuento", obligatoria=False) and not columna(df, "CANTON", obligatoria=False):
+        # conadis_personasdiscapacidadregistrosocial_2021.csv: personas con discapacidad que están
+        # en el Registro Social, agregadas por provincia. Es otro universo, no el registro nacional.
+        res.no_aplica("El archivo es la tabla de personas con discapacidad del Registro Social (agregada por "
+                      "provincia, sin cantón), no el Registro Nacional de Discapacidades: no corresponde a INC-01.")
+        return
     anio = _anio_archivo(ctx)
     if not anio:
         res.error("periodo", "El nombre del archivo debe incluir el año del corte.")
@@ -68,22 +81,24 @@ def bjgl(ctx: Contexto) -> None:
     emitir(res, df, "INC-03", valor="n", desags=["tipo", "sexo", "grupo_etario"], niveles=["provincia"])
 
 
-def _trimestre_nombre(nombre: str) -> Periodo | None:
+def _periodo_nombre(nombre: str) -> tuple[Periodo, Periodo | None] | None:
+    """(periodo del archivo, trimestre que cierra) a partir del NOMBRE del archivo.
+
+    Solo el nombre: la ruta del NAS incluye el identificador de la carga
+    (…-889185e2005d/…) y de ahí salía el año 2005. Un archivo mensual es el mes; el
+    trimestre se publica solo con el mes que lo cierra (marzo, junio, septiembre y
+    diciembre), no con el último archivo que se publique del trimestre."""
     n = norm(nombre)
     anio = anio_desde_texto(n)
     if not anio:
         return None
-    if "PRIMER TRIMESTRE" in n:
-        return Periodo.trimestre(anio, 1)
-    if "SEGUNDO TRIMESTRE" in n:
-        return Periodo.trimestre(anio, 2)
-    if "TERCER TRIMESTRE" in n:
-        return Periodo.trimestre(anio, 3)
-    if "CUARTO TRIMESTRE" in n:
-        return Periodo.trimestre(anio, 4)
+    for i, palabra in enumerate(("PRIMER", "SEGUNDO", "TERCER", "CUARTO"), start=1):
+        if f"{palabra} TRIMESTRE" in n:
+            t = Periodo.trimestre(anio, i)
+            return t, t
     m = mes_desde_texto(re.sub(r".*" + str(anio), "", n)) or mes_desde_texto(n.split(str(anio))[0][-12:])
     if m:
-        return Periodo.trimestre(anio, (m - 1) // 3 + 1)
+        return Periodo.mes(anio, m), (Periodo.trimestre(anio, m // 3) if m % 3 == 0 else None)
     return None
 
 
@@ -93,10 +108,11 @@ def usuarios(ctx: Contexto) -> None:
     res = ctx.res
     df = leer(ctx.ruta, esperadas=["Provincia", "id_provincia", "Servicio"]).df
     res.filas_leidas = len(df)
-    periodo = _trimestre_nombre(ctx.ruta)
-    if periodo is None:
-        res.error("periodo", "No se pudo identificar el trimestre (incluya año y mes o trimestre en el nombre).")
+    periodos = _periodo_nombre(ctx.nombre)
+    if periodos is None:
+        res.error("periodo", "No se pudo identificar el mes o el trimestre (incluya año y mes o trimestre en el nombre).")
         return
+    periodo, trimestre = periodos
     df = ubicar(res, df, columna(df, "id_provincia", "Provincia"), columna(df, "id_canton", "Canton"),
                 columna(df, "id_parroquia", "Parroquia"))
     c_tot = columna(df, "Total general (incluye mujeres gestantes)", "Total general")
@@ -107,7 +123,12 @@ def usuarios(ctx: Contexto) -> None:
     df["_periodo"] = [periodo] * len(df)
     res.filas_validas = len(df)
     emitir(res, df, "INC-02", valor="n", desags=["servicio", "modalidad"],
-           nota="Usuarios atendidos en el trimestre (incluye mujeres gestantes).")
+           nota="Usuarios atendidos en el mes (incluye mujeres gestantes)." if periodo.tipo == "mes"
+           else "Usuarios atendidos en el trimestre (incluye mujeres gestantes).")
+    if trimestre is not None and trimestre != periodo:
+        df["_periodo"] = [trimestre] * len(df)
+        emitir(res, df, "INC-02", valor="n", desags=["servicio", "modalidad"],
+               nota=f"Usuarios del mes que cierra el trimestre ({periodo.etiqueta}); incluye mujeres gestantes.")
 
 
 @fuente("urs_hogares", "Unidad del Registro Social", "Registro Social — hogares", r"URS_HOGARES|REGISTRO SOCIAL.*HOGARES",
@@ -124,7 +145,17 @@ def registro_social(ctx: Contexto) -> None:
         return
     df = ubicar(res, df, columna(df, "s1_id04_cod", "s1_id04_des"), columna(df, "s1_id05_cod", "s1_id05_des"),
                 columna(df, "s1_id06_cod", "s1_id06_des"))
+    # «hogares_rs18.csv» (rs18 = versión del índice, no el año) se publica con el mismo nombre
+    # cada año: el año está en la carpeta original («…Registro Social- 2024/»).
     anio = anio_desde_texto(ctx.nombre)
+    if not anio and ctx.opciones.get("origen"):
+        anio = anio_desde_texto(os.path.dirname(ctx.opciones["origen"]))
+        if anio:
+            res.info("anio_por_carpeta", f"El nombre no trae el año: se usa {anio}, el de la carpeta de origen.")
+    if not anio:
+        res.error("periodo", "Ni el nombre del archivo ni la carpeta de origen indican el año del Registro Social: "
+                  "vuelva a subirlo con el año en el nombre (p. ej. urs_hogares_2025.csv).")
+        return
     df["n"] = a_numero(df[columna(df, "tot_hogares")])
     df["_periodo"] = [Periodo.anio(anio)] * len(df)
     res.filas_validas = len(df)
@@ -135,12 +166,25 @@ def registro_social(ctx: Contexto) -> None:
         r"SDH_MATRIZ|MATRIZ INTEGRAL DE REGISTROS", ["INC-05"], periodicidad="Mensual (archivo semestral)")
 def sdh(ctx: Contexto) -> None:
     res = ctx.res
-    df = leer(ctx.ruta, esperadas=["Mes", "Residencia_provincia", "Residencia_cantón"]).df
+    esperadas = ["Mes", "Residencia_provincia", "Residencia_cantón"]
+    df = _hoja_con(ctx.ruta, esperadas)
+    if df is None:
+        # Con las columnas de la primera hoja, el motor distingue una ficha «_pm» (se rechaza)
+        # de una base con otra estructura (queda con error).
+        raise ColumnaFaltante(esperadas, list(leer(ctx.ruta, esperadas=esperadas).df.columns))
     res.filas_leidas = len(df)
+    anio = anio_desde_texto(ctx.nombre)
+    if not anio:
+        # «…-julio-diciembre-31.xlsx» no trae el año: es el de la fecha de ingreso más reciente.
+        f = a_fecha(df[columna(df, "Caso_fecha_ingreso_SDH")]).dropna()
+        anio = int(f.max().year) if len(f) else None
+        if not anio:
+            res.error("periodo", "No se pudo identificar el año (ni en el nombre ni en las fechas de ingreso).")
+            return
+        res.info("anio_por_fechas", f"El nombre no trae el año: se usa {anio}, el de la fecha de ingreso más reciente.")
     c_cant = columna(df, "Residencia_cantón", "Residencia_canton")
     df[c_cant] = df[c_cant].astype(str).str.replace("_", " ")
     df = ubicar(res, df, columna(df, "Residencia_provincia"), c_cant)
-    anio = anio_desde_texto(ctx.nombre)
     meses = df[columna(df, "Mes")].map(mes_desde_texto)
     ok = meses.notna()
     res.descartar("mes_invalido", int((~ok).sum()), "Registros sin mes legible.")
@@ -166,22 +210,33 @@ def stecsdi(ctx: Contexto) -> None:
     n = norm(ctx.nombre)
     anio = anio_desde_texto(n)
     m = re.search(r"_([1-4])T\b|([1-4])T(?:\.|_|$)", n)
-    if not (anio and m):
-        res.error("periodo", "El nombre debe indicar año y trimestre (p. ej. ..._2025_2t.xlsx).")
+    if not anio:
+        res.error("periodo", "El nombre debe indicar el año (y el trimestre, p. ej. ..._2025_2t.xlsx).")
         return
-    periodo = Periodo.trimestre(anio, int(m.group(1) or m.group(2)))
-    alertas = [c for c in df.columns if norm(c).startswith(("MIES_", "MSP_"))]
+    if m:
+        periodo = Periodo.trimestre(anio, int(m.group(1) or m.group(2)))
+    else:
+        # «datos_abiertos_gestantes_2024.xlsx»: archivo anual, sin trimestre ni columna de fecha.
+        periodo = Periodo.anio(anio)
+        res.advertencia("periodo_anual", "El nombre no indica el trimestre y el archivo no trae fecha: se publica como "
+                        "total del año (una gestante con alertas en varios trimestres puede contarse más de una vez).")
+    # «MIES_…» en 2025-2T y «MIES-…» en 2025-1T y 2024: el separador cambia entre archivos.
+    alertas = [c for c in df.columns if re.match(r"^(MIES|MSP)[-_ ]", norm(c))]
+    if not alertas:
+        res.error("estructura", "No se encontraron las columnas de alertas (MIES_… / MSP_…).")
+        return
     partes = []
     for c in alertas:
         con = df[df[c].map(norm).str.startswith("TIENE ALERTA")]
-        nombre = "MIES: acceso a servicios" if norm(c).startswith("MIES") else ("MSP: control con atención" if "CON_ATE" in norm(c)
-                                                                                  else "MSP: control sin atención")
+        nombre = "MIES: acceso a servicios" if norm(c).startswith("MIES") else (
+            "MSP: control con atención" if re.search(r"CON[-_ ]*ATE", norm(c)) else "MSP: control sin atención")
         partes.append(con.assign(tipo_alerta=nombre))
     alguna = df[df[alertas].apply(lambda r: any(norm(v).startswith("TIENE ALERTA") for v in r), axis=1)].copy()
     alguna["_periodo"] = [periodo] * len(alguna)
     res.filas_validas = len(df)
     emitir(res, alguna, "SAL-06", niveles=["provincia", "canton"],
-           nota="Mujeres gestantes con al menos una alerta de seguimiento (prevención de la desnutrición crónica infantil).")
+           nota="Mujeres gestantes con al menos una alerta de seguimiento (prevención de la desnutrición crónica infantil). "
+                "La base abierta de la STECSDI no incluye a los menores de 24 meses.")
     if partes:
         d = pd.concat(partes)
         d["_periodo"] = [periodo] * len(d)

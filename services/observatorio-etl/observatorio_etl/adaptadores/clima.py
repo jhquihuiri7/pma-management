@@ -81,8 +81,12 @@ def marea(ctx: Contexto) -> None:
     res = ctx.res
     df = leer(ctx.ruta, esperadas=["FECHA", "SANTA_CRUZ"]).df
     res.filas_leidas = len(df)
-    c_f = columna(df, "FECHA")
-    f = pd.to_datetime(df[c_f].astype(str).str.replace("T", " "), errors="coerce")
+    # La columna de la fecha se llama «FECHA», «YYYY-MM-DD» (2021) o no tiene nombre (2022).
+    c_f = columna(df, "FECHA", "YYYY-MM-DD", obligatoria=False) or df.columns[0]
+    # Formato mixto: «2025-01-01» a medianoche y «2025-01-01 01:00:00» en las demás horas. Sin
+    # format="ISO8601" pandas fija el formato con la primera fila y pierde 23 de cada 24 horas
+    # (la carga .xls de 2024 publicó pleamar = bajamar y rango 0).
+    f = pd.to_datetime(df[c_f].astype(str).str.strip().str.replace("T", " "), format="ISO8601", errors="coerce")
     malas = f.isna()
     res.descartar("fecha_invalida", int(malas.sum()), "Horas sin fecha legible.")
     filas = []
@@ -112,4 +116,8 @@ def marea(ctx: Contexto) -> None:
     if not filas:
         res.error("sin_puertos", "El archivo no trae columnas de los mareógrafos de Galápagos (SANTA_CRUZ, BALTRA).")
         return
+    rangos = [x["valor"] for x in filas if (x.get("desag") or {}).get("estadistico") == "Rango"]
+    if rangos and sum(1 for r in rangos if r <= 0) > 0.5 * len(rangos):
+        res.error("marea_sin_rango", "La mayoría de los días tienen pleamar = bajamar (rango 0): las horas no se leyeron bien. "
+                  "No se publica.", sum(1 for r in rangos if r <= 0))
     emitir_tabla(res, filas, "CLI-03")
