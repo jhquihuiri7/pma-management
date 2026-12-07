@@ -365,6 +365,13 @@
       "when": 1793277602000,
       "tag": "0051_observatorio_catalogo",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1793277603000,
+      "tag": "0052_observatorio_auditoria",
+      "breakpoints": true
     }
   ]
 }
