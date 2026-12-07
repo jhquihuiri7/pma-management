@@ -85,13 +85,20 @@ para agrupar y filtrar.
 
   | Estado | Proyectos |
   |---|---|
-  | Monto | 74, que suman **$101.377.000** (fuente válida) |
+  | Monto | 76, que suman **$103.247.000** (Anexo 7 del Plan) |
   | SPI | 60 |
-  | No disponible | 3 |
+  | No disponible | 1 (PG0029) |
   | Presupuesto a definirse en la LISS | 1 |
   | Sin dato | 1 (PG0049) |
 
-  El informe del T1 decía 76 proyectos y $103.247.000; desde ahora vale el Excel.
+  La fuente válida es el **Anexo 7 del Plan Galápagos 2030**. El 2026-11-27 se
+  corrigieron en la base tres proyectos de la estrategia C21 que venían
+  distintos en `resultado_final.xlsx`: PG0028 ($130.000 → $500.000), PG0030 y
+  PG0031 («No disponible» → $1.000.000 y $500.000). El Excel y la migración
+  `0032_pg2030_catalog_data.sql` todavía traen los valores anteriores (74
+  proyectos, $101.377.000).
+  Los Antecedentes del informe toman estas cifras y las del resto del plan del
+  catálogo (`textoResumenPlan`), no de la plantilla.
 - El **administrador puede corregir** textos y datos del catálogo, pero no
   agregar ni borrar proyectos.
 
@@ -349,12 +356,24 @@ otro análisis. Los prompts ya están probados y se copian **literalmente**
 
 ### Entradas
 
-Se arman igual que en las pruebas del usuario:
+Cada texto va en el lugar que el prompt le da (decisión del 2026-12-03):
 
-- `meta` ← texto de la **Meta del Plan** del proyecto.
-- `contexto` ← lo que llena la institución, unido con " - ": meta institucional
-  (nombre y descripción), beneficiarios directos y, de cada mes reportado, hitos
-  alcanzados y observaciones.
+- `meta` (META INSTITUCIONAL) ← lo que llena la institución, unido con " - ":
+  nombre, indicador (si no repite el nombre), descripción (si no repite la
+  meta o el hito del Plan), beneficiarios directos y, de cada mes reportado,
+  hitos alcanzados y observaciones.
+- `contexto` (TEXTO DE REFERENCIA) ← el lado del Plan, con etiquetas:
+  "Meta del Plan: …", "Proyecto o acción: …" y "Hito al 2030: …".
+
+Antes iban al revés, como en las pruebas del usuario con la columna METAS: la
+IA recibía la meta del Plan como meta institucional y no veía el proyecto ni el
+hito. Con la carga 2026, cuyo indicador estaba vacío y cuya descripción repetía
+el texto del Plan, comparaba el Plan consigo mismo y marcaba casi todo como
+contribución directa (27 de las 38 metas reportadas del semestre, frente a 12 en
+la revisión técnica meta por meta).
+
+Si el administrador corrige la Meta del Plan, o el nombre o el hito al 2030 de
+un proyecto, se vuelven a encolar sus metas institucionales.
 
 ### Cola y reintentos
 
@@ -369,8 +388,6 @@ Se arman igual que en las pruebas del usuario:
   final.
 - **Las respuestas fuera de la lista cerrada** se reintentan hasta N veces.
   Después la meta queda "Pendiente de clasificación" hasta que cambie su huella.
-- Si el administrador corrige el texto de una Meta del Plan, se vuelven a
-  encolar las metas institucionales de sus proyectos.
 
 ### Interpretación de la respuesta
 

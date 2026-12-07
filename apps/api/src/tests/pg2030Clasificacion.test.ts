@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { interpretarContribucion, interpretarInversion } from "../modules/pg2030/ia/interpretar.js";
 import { promptContribucion, promptInversion } from "../modules/pg2030/ia/prompts.js";
-import { construirContexto, huellaDe } from "../modules/pg2030/clasificacionModule.js";
+import { construirMeta, construirReferencia, huellaDe } from "../modules/pg2030/clasificacionModule.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -54,14 +54,29 @@ test("the prompts are the annex's, word for word, with only the two placeholders
   assert.equal(promptInversion("META $& $1", "CTX"), fill(inversion));
 });
 
-test("the context joins the goal, its beneficiaries and what each reported month says", () => {
-  const meta = { nombre: "Productores asistidos", descripcion: "En buenas prácticas", beneficiariosDirectos: "120 familias" };
-  const contexto = construirContexto(meta, [
+test("the model's meta is the institutional goal: its fields and what each reported month says", () => {
+  const meta = { nombre: "Productores asistidos", indicador: "Número de productores", descripcion: "En buenas prácticas", beneficiariosDirectos: "120 familias" };
+  const texto = construirMeta(meta, [
     { mes: 6, reportado: true, hitosAlcanzados: "Taller 2", observaciones: null },
     { mes: 5, reportado: true, hitosAlcanzados: "Taller 1", observaciones: "Lluvias" },
     { mes: 7, reportado: false, hitosAlcanzados: "no guardado", observaciones: null },
   ]);
-  assert.equal(contexto, "Productores asistidos - En buenas prácticas - 120 familias - Taller 1 - Lluvias - Taller 2");
-  assert.equal(huellaDe("Meta del Plan", contexto), huellaDe("Meta del Plan", contexto));
-  assert.notEqual(huellaDe("Meta del Plan", contexto), huellaDe("Otra meta", contexto));
+  assert.equal(texto, "Productores asistidos - Número de productores - En buenas prácticas - 120 familias - Taller 1 - Lluvias - Taller 2");
+  assert.equal(construirMeta({ ...meta, indicador: "" }, []), "Productores asistidos - En buenas prácticas - 120 familias", "an empty field is left out");
+  assert.equal(construirMeta({ ...meta, indicador: "Productores asistidos" }, []), "Productores asistidos - En buenas prácticas - 120 familias", "an indicator that repeats the name is said once");
+  assert.equal(
+    construirMeta({ ...meta, descripcion: "Meta  del Plan.\n" }, [], ["Meta del Plan.", "Hito"]),
+    "Productores asistidos - Número de productores - 120 familias",
+    "a description that only repeats the Plan's text is left out",
+  );
+  assert.equal(huellaDe(texto, "Referencia"), huellaDe(texto, "Referencia"));
+  assert.notEqual(huellaDe(texto, "Referencia"), huellaDe(texto, "Otra referencia"));
+});
+
+test("the model's reference is the Plan's side: its goal, the project and the 2030 milestone, labelled", () => {
+  assert.equal(
+    construirReferencia({ metaPlan: " Meta X. ", proyecto: "1. Proyecto Y", hito2030: "Hito Z" }),
+    "Meta del Plan: Meta X. - Proyecto o acción: 1. Proyecto Y - Hito al 2030: Hito Z",
+  );
+  assert.equal(construirReferencia({ metaPlan: "Meta X", proyecto: "Proyecto Y", hito2030: null }), "Meta del Plan: Meta X - Proyecto o acción: Proyecto Y");
 });

@@ -16,10 +16,11 @@ import {
 import { abrirAnio } from "../modules/pg2030/aniosModule.js";
 import { createInstitucion } from "../modules/pg2030/institucionesModule.js";
 import { createMeta, listMetas, reportarMes, updateMeta } from "../modules/pg2030/metasModule.js";
-import { updateMetaPlan } from "../modules/pg2030/catalogoModule.js";
+import { updateMetaPlan, updateProyecto } from "../modules/pg2030/catalogoModule.js";
 import {
   MAX_RESPUESTAS_INVALIDAS,
   clasificacionAlCorte,
+  construirReferencia,
   encolarFaltantes,
   procesarClasificaciones,
   solicitudesDe,
@@ -62,7 +63,7 @@ test(
       await db.insert(pg2030UsuarioInstitucion).values({ userId: repId, institucionId: inst.id, asignadoPorNombre: "test" });
       await abrirAnio(adminId, { anio: Y, primerCorte: 1, fechaLimiteCarga: null }, abierto);
 
-      await t.test("creating a goal queues one request with the Plan goal and the institution's text", async () => {
+      await t.test("creating a goal queues one request: the institution's goal as meta, the Plan as reference", async () => {
         const meta = await createMeta(repId, {
           anio: Y,
           institucionId: inst.id,
@@ -75,8 +76,9 @@ test(
         metaId = meta.id;
         assert.equal(meta.clasificacion.estado, "analizando");
         const [s] = await solicitudes();
-        assert.equal(s.metaTexto, metaPlan.texto);
-        assert.equal(s.contexto, "Productores asistidos - En buenas prácticas agrícolas");
+        assert.equal(s.metaTexto, "Productores asistidos - En buenas prácticas agrícolas");
+        assert.equal(s.contexto, construirReferencia({ metaPlan: metaPlan.texto, proyecto: proyecto.nombre, hito2030: proyecto.hito2030 }));
+        assert.match(s.contexto, /^Meta del Plan: .+ - Proyecto o acción: /);
       });
 
       await t.test("only changes to the model's input queue a new request", async () => {
@@ -84,7 +86,7 @@ test(
         assert.equal((await solicitudes()).length, 1, "the unit is not part of the input");
         await reportarMes(repId, metaId, 1, { fisicoEjecutado: 1, presupuestoDevengado: 0, hitosAlcanzados: "Taller 1" }, abierto);
         assert.equal((await solicitudes()).length, 2);
-        assert.match((await solicitudes())[1].contexto, /Taller 1$/);
+        assert.match((await solicitudes())[1].metaTexto, /Taller 1$/);
         // Saving the same milestone again changes nothing.
         await reportarMes(repId, metaId, 1, { fisicoEjecutado: 1, presupuestoDevengado: 0, hitosAlcanzados: "Taller 1" }, abierto);
         assert.equal((await solicitudes()).length, 2);
@@ -134,9 +136,21 @@ test(
         try {
           const all = await solicitudes();
           assert.equal(all.length, antes + 1);
-          assert.match(all.at(-1)!.metaTexto, /\(corregida\)$/);
+          assert.match(all.at(-1)!.contexto, /\(corregida\) - Proyecto o acción: /);
         } finally {
           await db.update(pg2030MetasPlan).set({ texto: metaPlan.texto }).where(eq(pg2030MetasPlan.id, metaPlan.id));
+        }
+      });
+
+      await t.test("correcting the project's 2030 milestone re-queues its institutional goals", async () => {
+        const antes = (await solicitudes()).length;
+        await updateProyecto(adminId, proyecto.id, { hito2030: `${proyecto.hito2030 ?? "Hito"} (corregido)` });
+        try {
+          const all = await solicitudes();
+          assert.equal(all.length, antes + 1);
+          assert.match(all.at(-1)!.contexto, /Hito al 2030: [\s\S]*\(corregido\)$/);
+        } finally {
+          await db.update(pg2030Proyectos).set({ hito2030: proyecto.hito2030 }).where(eq(pg2030Proyectos.id, proyecto.id));
         }
       });
 

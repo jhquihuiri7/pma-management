@@ -20,7 +20,7 @@ import type {
 } from "@pma/types";
 import { BadRequest, NotFound } from "../../lib/errors.js";
 import { lockAndAssertActor } from "../shared/transactionalActor.js";
-import { encolarMetasDeMetaPlan } from "./clasificacionModule.js";
+import { encolarMetasDeMetaPlan, encolarMetasDeProyecto } from "./clasificacionModule.js";
 
 type ProyectoRow = typeof pg2030Proyectos.$inferSelect;
 type ConflictoRow = typeof pg2030ConflictosImportacion.$inferSelect;
@@ -239,6 +239,8 @@ export async function updateProyecto(actorId: string, id: string, patch: Proyect
       })
       .where(eq(pg2030Proyectos.id, id))
       .returning();
+    // The project's name and 2030 milestone are part of the model's reference: re-queue its goals.
+    if (patch.nombre !== undefined || patch.hito2030 !== undefined) await encolarMetasDeProyecto(tx, id);
     const conflictos = await tx
       .select()
       .from(pg2030ConflictosImportacion)
@@ -322,7 +324,7 @@ export async function updateMetaPlan(
         cuantificable: pg2030MetasPlan.cuantificable,
       });
     if (!updated) throw NotFound("Meta del Plan no encontrada");
-    // The Plan goal's text is the model's `meta`: its institutional goals are re-queued.
+    // The Plan goal's text is part of the model's reference: its institutional goals are re-queued.
     if (patch.texto !== undefined) await encolarMetasDeMetaPlan(tx, id);
     return updated;
   });

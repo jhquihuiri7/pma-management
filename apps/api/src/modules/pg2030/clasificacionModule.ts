@@ -21,20 +21,48 @@ export const MAX_RESPUESTAS_INVALIDAS = 3;
 const STALE_LOCK_MS = 10 * 60_000;
 
 /**
- * What the institution wrote, as the model's `contexto` (plan §8): the goal's
- * name and description, its direct beneficiaries and, for every reported
- * month, the milestones reached and the notes — joined with " - ".
+ * The institutional goal, as the model's `meta` (plan §8): what the institution
+ * wrote — name, indicator, description, direct beneficiaries and, for every
+ * reported month, the milestones reached and the notes — joined with " - ".
  */
-export function construirContexto(
-  meta: { nombre: string; descripcion: string | null; beneficiariosDirectos: string | null },
+export function construirMeta(
+  meta: { nombre: string; indicador?: string | null; descripcion: string | null; beneficiariosDirectos: string | null },
   meses: Array<{ mes: number; reportado: boolean; hitosAlcanzados: string | null; observaciones: string | null }>,
+  textosDelPlan: Array<string | null> = [],
 ): string {
-  const partes = [meta.nombre, meta.descripcion, meta.beneficiariosDirectos];
+  const igual = (a: string | null | undefined) => {
+    const t = (a ?? "").replace(/\s+/g, " ").trim();
+    return (b: string | null | undefined) => t !== "" && t === (b ?? "").replace(/\s+/g, " ").trim();
+  };
+  // The indicator defaults to the name (metasModule): say it once. A description
+  // that only repeats the Plan's goal or milestone (the 2026 load) says nothing
+  // about the institution and would have the model compare the Plan with itself.
+  const indicador = igual(meta.indicador)(meta.nombre) ? null : meta.indicador;
+  const descripcion = textosDelPlan.some(igual(meta.descripcion)) ? null : meta.descripcion;
+  const partes = [meta.nombre, indicador, descripcion, meta.beneficiariosDirectos];
   for (const m of [...meses].sort((a, b) => a.mes - b.mes)) {
     if (!m.reportado) continue;
     partes.push(m.hitosAlcanzados, m.observaciones);
   }
   return partes.map((p) => (p ?? "").trim()).filter(Boolean).join(" - ");
+}
+
+/**
+ * The Plan's side, as the model's `contexto` (plan §8): the Plan goal, the
+ * project or action the institutional goal hangs from and its 2030 milestone,
+ * labelled so the model can tell them apart.
+ */
+export function construirReferencia(plan: { metaPlan: string; proyecto: string; hito2030: string | null }): string {
+  const partes: Array<[string, string | null]> = [
+    ["Meta del Plan", plan.metaPlan],
+    ["Proyecto o acción", plan.proyecto],
+    ["Hito al 2030", plan.hito2030],
+  ];
+  return partes
+    .map(([etiqueta, texto]) => [etiqueta, (texto ?? "").trim()] as const)
+    .filter(([, texto]) => texto)
+    .map(([etiqueta, texto]) => `${etiqueta}: ${texto}`)
+    .join(" - ");
 }
 
 export function huellaDe(metaTexto: string, contexto: string): string {
@@ -46,9 +74,12 @@ async function entradaDeMeta(db: any, metaId: string): Promise<{ metaTexto: stri
   const [meta] = await db
     .select({
       nombre: pg2030MetasInstitucionales.nombre,
+      indicador: pg2030MetasInstitucionales.indicador,
       descripcion: pg2030MetasInstitucionales.descripcion,
       beneficiariosDirectos: pg2030MetasInstitucionales.beneficiariosDirectos,
-      metaTexto: pg2030MetasPlan.texto,
+      metaPlan: pg2030MetasPlan.texto,
+      proyecto: pg2030Proyectos.nombre,
+      hito2030: pg2030Proyectos.hito2030,
     })
     .from(pg2030MetasInstitucionales)
     .innerJoin(pg2030Proyectos, eq(pg2030Proyectos.id, pg2030MetasInstitucionales.proyectoId))
@@ -66,13 +97,13 @@ async function entradaDeMeta(db: any, metaId: string): Promise<{ metaTexto: stri
     .from(pg2030MetaMeses)
     .where(eq(pg2030MetaMeses.metaId, metaId));
   return {
-    metaTexto: meta.metaTexto,
-    contexto: construirContexto(meta, meses.map((m: { mes: number; reportadoAt: Date | null; hitosAlcanzados: string | null; observaciones: string | null }) => ({
+    metaTexto: construirMeta(meta, meses.map((m: { mes: number; reportadoAt: Date | null; hitosAlcanzados: string | null; observaciones: string | null }) => ({
       mes: m.mes,
       reportado: m.reportadoAt !== null,
       hitosAlcanzados: m.hitosAlcanzados,
       observaciones: m.observaciones,
-    }))),
+    })), [meta.metaPlan, meta.hito2030]),
+    contexto: construirReferencia(meta),
   };
 }
 
@@ -94,6 +125,17 @@ export async function encolarClasificacion(tx: any, metaId: string): Promise<boo
   if (ultima?.huella === huella) return false;
   await tx.insert(pg2030Clasificaciones).values({ metaId, huella, metaTexto: entrada.metaTexto, contexto: entrada.contexto });
   return true;
+}
+
+/** Re-queue the goals of a project whose name or 2030 milestone an administrator corrected. */
+export async function encolarMetasDeProyecto(tx: any, proyectoId: string): Promise<number> {
+  const metas = await tx
+    .select({ id: pg2030MetasInstitucionales.id })
+    .from(pg2030MetasInstitucionales)
+    .where(eq(pg2030MetasInstitucionales.proyectoId, proyectoId));
+  let created = 0;
+  for (const m of metas) if (await encolarClasificacion(tx, m.id)) created += 1;
+  return created;
 }
 
 /** Re-queue the goals of every project under a Plan goal whose text an administrator corrected. */
