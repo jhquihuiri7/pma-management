@@ -35,6 +35,7 @@ const criterioSchema = z
     lluvia: z
       .object({ vigilancia: z.number().finite(), preparacion: z.number().finite(), respuesta: z.number().finite() })
       .strict(),
+    inundacion: z.object({ mm: z.number().finite(), ventanaMin: z.number().int() }).strict().nullable().optional(),
     marM: z.number().finite().nullable(),
     estadoValidacion: z.enum(ESTADOS_VALIDACION),
     alertasPublicas: z.boolean(),

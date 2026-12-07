@@ -9,14 +9,14 @@
 // criterio y predicciones de marea.
 
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { SimatCriterio, SimatEstacion, SimatEstado, SimatEvaluacion, SimatMonitoreoMarea, SimatUmbralMarea, SimatMareografo, SimatNivelMar, SimatPronostico, SimatSerieLluvia } from "@pma/types";
+import type { SimatCriterio, SimatEstacion, SimatEstado, SimatEvaluacion, SimatMonitoreoMarea, SimatUmbralInundacion, SimatUmbralMarea, SimatMareografo, SimatNivelMar, SimatPronostico, SimatSerieLluvia } from "@pma/types";
 import { obtenerMareas, obtenerMareografo, obtenerPronostico, obtenerSerieLluvia } from "@/lib/simat/api";
 import { forecast, tide, type RangoTiempo, type TideExtreme } from "@/lib/simat/graficos";
 import { clasificarPercentil, comparacionDatum, extremosMarea, horaMarina, MAREOGRAFO_POR_PUERTO, observacionPuerto, puertosIsla } from "@/lib/simat/marinos";
 import { duracion, fechaDia, fechaHora, medida, numero } from "@/lib/simat/formato";
 import { TODAS_LAS_ISLAS, useSimat } from "./contexto";
 import { Icono } from "./iconos";
-import { ESCALA, indiceNivel, nivelConMar, rangoLluvia } from "./matriz";
+import { ESCALA, indiceNivel, nivelConMar, rangoLluvia, textoInundacion } from "./matriz";
 import ExploradorLluvia, { type MareaExplorador } from "./ExploradorLluvia";
 import { CriterioModal, estacionesDeLluvia, NivelObservadoModal } from "./Formularios";
 import { Cargando } from "./VistaGeneral";
@@ -63,7 +63,10 @@ function MatrizEscala({ fila, columna, criterio }: { fila: number | null; column
         <tbody>
           {ESCALA.map((fil, i) => (
             <tr key={fil.name}>
-              <th scope="row">{criterio ? rangoLluvia(i, criterio.lluvia) : fil.name}</th>
+              <th scope="row">
+                {criterio ? rangoLluvia(i, criterio.lluvia) : fil.name}
+                {criterio?.inundacion && i === 3 ? <span className="rango-inundacion">o {textoInundacion(criterio.inundacion)}</span> : null}
+              </th>
               {columnas.map((m) => {
                 const item = nivelConMar(i, m === 1);
                 const actual = fila === i && columna === m;
@@ -184,6 +187,7 @@ function Decision({
             {lluvia.fuente || "sin fuente"}
             {lluvia.esperados ? ` · ${lluvia.intervalos} / ${lluvia.esperados} intervalos válidos` : ""}
           </p>
+          {profile?.inundacion ? <Inundacion umbral={profile.inundacion} acumulado={result?.inundacion?.acumuladoMm ?? null} /> : null}
         </div>
         <p className="decision-note">{`Consulta ${fechaHora(consultado)} · Galápagos. La autoridad competente emite las alertas oficiales.`}</p>
       </div>
@@ -191,6 +195,31 @@ function Decision({
         <h3>{conMar ? "Matriz de decisión · lluvia × mar" : "Matriz de decisión · lluvia"}</h3>
         <MatrizEscala fila={fila} columna={columna} criterio={profile} />
       </div>
+    </div>
+  );
+}
+
+/** Lluvia acumulada frente al umbral de inundación del sector (0053): alcanzarlo da Respuesta. */
+function Inundacion({ umbral, acumulado }: { umbral: SimatUmbralInundacion; acumulado: number | null }) {
+  const alcanzado = acumulado != null && acumulado >= umbral.mm;
+  return (
+    <div className={`dl-inundacion${alcanzado ? " alcanzado" : ""}`}>
+      <div className="dl-top">
+        <span className="measure-icon">
+          <Icono nombre={alcanzado ? "siren" : "rain"} />
+        </span>
+        <span>Acumulado en {duracion(umbral.ventanaMin)}</span>
+        <strong>
+          {acumulado == null ? "Sin dato" : medida(acumulado)}
+          {acumulado == null ? null : <small> mm</small>}
+        </strong>
+      </div>
+      <MedidorUmbral valor={acumulado} limite={umbral.mm} unidad="mm" />
+      <p className="meta">
+        {alcanzado
+          ? `Inundaciones probables: la lluvia acumulada alcanzó el umbral de inundación (${textoInundacion(umbral)}) y el sector pasa a Respuesta.`
+          : `Umbral de inundación: ${medida(umbral.mm)} mm acumulados en ${duracion(umbral.ventanaMin)} o menos llevan a Respuesta.`}
+      </p>
     </div>
   );
 }
@@ -211,7 +240,9 @@ function MedidorEscala({ valor, criterio }: { valor: number | null | undefined; 
         ))}
       </div>
       <div className="tm-cap">
-        <span>Nivel por lluvia: {item.name}</span>
+        <span>
+          {criterio.inundacion ? "Nivel por intensidad" : "Nivel por lluvia"}: {item.name}
+        </span>
         <span>
           {marcas.map((m) => medida(m)).join(" · ")} mm/h
         </span>
@@ -365,7 +396,7 @@ function MonitoreoMarea({ m }: { m: SimatMonitoreoMarea }) {
         </dd>
       </dl>
       <p className="meta">{explicarMarea(m)}</p>
-      <p className="meta">Sin alerta de inundación: no hay un umbral de inundación validado.</p>
+      <p className="meta">Sin alerta de inundación por marea: no hay un umbral de nivel del mar validado.</p>
     </div>
   );
 }

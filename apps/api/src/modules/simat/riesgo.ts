@@ -5,6 +5,8 @@
 // mar observado lo alcanza, el nivel sube uno. El nivel oficial exige el
 // criterio activo; desactivado (experimental) se calcula como orientativo.
 // Si faltan datos de lluvia vigentes no hay nivel y `motivos` explica por qué.
+// Umbral de inundación (0053): si la lluvia acumulada en su ventana (60 mm en
+// 2 h) lo alcanza, el sector pasa a Respuesta aunque la intensidad no llegue.
 // Con estación de respaldo (0048), si la principal no da una ventana válida y
 // vigente, la lluvia sale del respaldo y `avisos` lo dice.
 
@@ -18,6 +20,7 @@ import type {
   SimatNivelRiesgo,
   SimatPuertos,
   SimatSerieLluvia,
+  SimatUmbralInundacion,
   SimatUmbralesLluvia,
 } from "@pma/types";
 
@@ -34,8 +37,8 @@ export const PUERTOS: SimatPuertos = {
   Floreana: { "Puerto Velasco Ibarra": "Puerto Velasco Ibarra" },
 };
 
-/** Risk windows the criterion may use (minutes). Mirrors riesgo.py WINDOWS. */
-export const VENTANAS_RIESGO = [5, 15, 30, 60, 180, 360, 720] as const;
+/** Risk windows the criterion may use (minutes). Mirrors riesgo.py WINDOWS, plus 120 (flood threshold, 0053). */
+export const VENTANAS_RIESGO = [5, 15, 30, 60, 120, 180, 360, 720] as const;
 
 const CALIDAD_VALIDA = new Set(["válido", "validado", "validada"]);
 
@@ -70,6 +73,11 @@ export function nivelObservado(
     Date.parse(r.instante) >= Date.parse(mejor.instante) ? r : mejor
   );
 }
+
+const fmtMm = new Intl.NumberFormat("es-EC", { maximumFractionDigits: 2 });
+const mm = (valor: number) => fmtMm.format(valor);
+/** «2 h», «30 min». */
+const duracion = (min: number) => (min < 60 ? `${min} min` : `${fmtMm.format(min / 60)} h`);
 
 /** Índice 0–3 de la escala por la intensidad de lluvia (mm/h) en la ventana. */
 export function indiceLluvia(intensidad: number, umbrales: SimatUmbralesLluvia): number {
@@ -159,7 +167,20 @@ export function evaluar(
   const rainTime = latest ? Date.parse(latest.time) : null;
   const seaTime = sea ? Date.parse(sea.instante) : null;
   const lluviaLista = motivos.length === 0 && window?.intensity != null;
-  const indice = lluviaLista ? indiceLluvia(window!.intensity!, criterio.lluvia) : null;
+
+  // Inundación: la lluvia acumulada de la misma estación en la ventana del umbral.
+  let inundacion: SimatEvaluacion["inundacion"] = null;
+  if (criterio.inundacion) {
+    const u = criterio.inundacion;
+    const acumulado = lluviaLista ? (rain?.windows.find((w) => w.minutes === u.ventanaMin)?.total ?? null) : null;
+    inundacion = { acumuladoMm: acumulado, alcanzado: acumulado == null ? null : acumulado >= u.mm };
+    if (lluviaLista && acumulado == null) {
+      avisos.push(`Falta la lluvia acumulada en ${duracion(u.ventanaMin)} completa y válida: no se evalúa el umbral de inundación.`);
+    } else if (inundacion.alcanzado) {
+      avisos.push(`Lluvia acumulada de ${mm(acumulado!)} mm en ${duracion(u.ventanaMin)} (umbral de inundación ${mm(u.mm)} mm): inundaciones probables.`);
+    }
+  }
+  const indice = lluviaLista ? Math.max(indiceLluvia(window!.intensity!, criterio.lluvia), inundacion?.alcanzado ? 3 : 0) : null;
 
   // Mar: solo si el sector tiene umbral; si falta el dato, el nivel queda por lluvia.
   let marAlto: boolean | null = null;
@@ -191,6 +212,7 @@ export function evaluar(
     nivel: criterio.activo ? nivelOrientativo : null,
     nivelOrientativo,
     nivelLluvia: indice != null ? NIVELES_RIESGO[indice] : null,
+    inundacion,
     marAlto,
     motivos,
     avisos,
@@ -219,6 +241,7 @@ export interface CriterioValidado {
   vigenciaMin: number;
   desfaseMin: number;
   lluvia: SimatUmbralesLluvia;
+  inundacion: SimatUmbralInundacion | null;
   marM: number | null;
   estadoValidacion: SimatEstadoValidacion;
   alertasPublicas: boolean;
@@ -237,6 +260,8 @@ export function islaDePuerto(puerto: string): SimatIsla | null {
  * de la estación. Sin estación, la isla es la del puerto. Los umbrales de
  * lluvia deben ir de menor a mayor; el de mar es opcional. La estación de
  * respaldo (opcional) exige una principal, distinta, y cumple lo mismo que ella.
+ * El umbral de inundación (opcional) es positivo y su ventana, una de riesgo
+ * compatible con ambas estaciones.
  */
 export function construirCriterio(
   entrada: {
@@ -248,6 +273,7 @@ export function construirCriterio(
     vigenciaMin: number;
     desfaseMin: number;
     lluvia: SimatUmbralesLluvia;
+    inundacion?: SimatUmbralInundacion | null;
     marM: number | null;
     estadoValidacion: SimatEstadoValidacion;
     alertasPublicas: boolean;
@@ -304,6 +330,19 @@ export function construirCriterio(
   if (!(vigilancia <= preparacion && preparacion <= respuesta)) {
     throw new Error("Los umbrales de lluvia deben ir de menor a mayor: vigilancia ≤ preparación ≤ respuesta.");
   }
+  let inundacion: SimatUmbralInundacion | null = null;
+  if (entrada.inundacion) {
+    const mmInundacion = metrica(entrada.inundacion.mm, 0, "inundacion_mm");
+    if (!(mmInundacion > 0)) throw new Error("Revise el valor de inundacion_mm.");
+    const ventanaInundacion = entero(entrada.inundacion.ventanaMin, 5, 720, "inundacion_ventana_min");
+    if (
+      !VENTANAS_RIESGO.includes(ventanaInundacion as (typeof VENTANAS_RIESGO)[number]) ||
+      [estacion, estacionRespaldo].some((e) => e && ventanaInundacion % e.pasoMin !== 0)
+    ) {
+      throw new Error("La ventana del umbral de inundación debe ser compatible con la resolución de las estaciones.");
+    }
+    inundacion = { mm: mmInundacion, ventanaMin: ventanaInundacion };
+  }
   if (!(ESTADOS_VALIDACION as readonly string[]).includes(entrada.estadoValidacion)) throw new Error("Revise el estado de validación.");
   return {
     estacion: estacion?.id ?? null,
@@ -317,6 +356,7 @@ export function construirCriterio(
     vigenciaMin: entero(entrada.vigenciaMin, 1, 1440, "vigencia_min"),
     desfaseMin: entero(entrada.desfaseMin, 0, 1440, "desfase_min"),
     lluvia: { vigilancia, preparacion, respuesta },
+    inundacion,
     marM: entrada.marM == null ? null : metrica(entrada.marM, null, "mar_m"),
     estadoValidacion: entrada.estadoValidacion,
     alertasPublicas: entrada.alertasPublicas === true,

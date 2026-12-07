@@ -11,8 +11,8 @@
 
 import type { SimatCalidad, SimatMuestraLluvia, SimatSerieLluvia, SimatVentana } from "@pma/types";
 
-/** Display windows (minutes): 5 min to 72 h. */
-export const VENTANAS = [5, 15, 30, 60, 180, 360, 720, 1440, 2880, 4320] as const;
+/** Display windows (minutes): 5 min to 72 h. 120 is the flood threshold's (0053). */
+export const VENTANAS = [5, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 4320] as const;
 
 /**
  * Share of the expected readings a window needs. Below 1 because real cadences

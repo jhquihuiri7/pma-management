@@ -94,6 +94,9 @@ export const simatCriterios = pgTable(
     lluviaVigilancia: doublePrecision("lluvia_vigilancia_mm_h").notNull(),
     lluviaPreparacion: doublePrecision("lluvia_preparacion_mm_h").notNull(),
     lluviaRespuesta: doublePrecision("lluvia_respuesta_mm_h").notNull(),
+    /** Umbral de inundación (0053): lluvia acumulada (mm) en `inundacionVentanaMin` que lleva a Respuesta; nulos = sin umbral. */
+    inundacionMm: doublePrecision("inundacion_mm"),
+    inundacionVentanaMin: integer("inundacion_ventana_min"),
     /** Umbral de mar alto en `datum`; nulo = el mar no modifica el nivel. */
     marM: doublePrecision("mar_m"),
     estadoValidacion: text("estado_validacion").notNull().default("experimental"),

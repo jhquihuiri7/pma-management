@@ -45,6 +45,7 @@
   .simat .decision.con-matriz .decision-state{grid-template-columns:1fr}
 }
 .simat .risk-matrix.escala th[scope=row]{font-variant-numeric:tabular-nums;white-space:nowrap}
+.simat .risk-matrix.escala th[scope=row] .rango-inundacion{display:block;margin-top:2px;white-space:normal;font-weight:500;color:var(--critical)}
 .simat .escala-mar{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:12px}
 .simat .decision-state.es-orientativo .mode-badge{background:#fff7df;color:#7a5200}
 .simat .level-steps.orientativo span.on{opacity:.5}
@@ -76,6 +77,8 @@
 .simat .decision-lluvia .dl-top strong small{font-size:13px;font-weight:600;color:var(--ink-3)}
 .simat .decision-lluvia .threshold-meter{margin:10px 0 0}
 .simat .decision-lluvia .meta{margin-top:8px;font-size:12px}
+.simat .decision-lluvia .dl-inundacion{margin-top:12px;padding-top:10px;border-top:1px solid var(--line-2)}
+.simat .decision-lluvia .dl-inundacion.alcanzado .dl-top strong,.simat .decision-lluvia .dl-inundacion.alcanzado .measure-icon{color:var(--critical)}
 .simat .marine-wide{display:block}
 .simat .risk-measure.ancho .rm-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
 .simat .risk-measure.ancho .rm-pie{padding:6px 0 0}

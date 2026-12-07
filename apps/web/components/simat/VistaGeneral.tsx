@@ -367,7 +367,7 @@ export default function VistaGeneral({ riesgo }: { riesgo?: ReactNode }) {
         </div>
         <div className="risk-band-body">
           <h2>Riesgo por lluvia y nivel del mar</h2>
-          <p className="meta">Escala por lluvia de cada sector (Normal, Vigilancia, Preparación, Respuesta); el mar alto sube un nivel donde hay umbral</p>
+          <p className="meta">Escala por lluvia de cada sector (Normal, Vigilancia, Preparación, Respuesta); la lluvia acumulada que alcanza el umbral de inundación da Respuesta y el mar alto sube un nivel donde hay umbral</p>
           {evaluados.length || orientativos.length ? (
             <div className="risk-summary">
               {evaluados.concat(orientativos).map((r) => {

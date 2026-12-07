@@ -8,7 +8,7 @@ import type { SimatCriterio, SimatEstacion, SimatEstadoValidacion } from "@pma/t
 import { guardarCriterio, registrarNivelObservado } from "@/lib/simat/api";
 import { Modal } from "./piezas";
 
-const VENTANAS = [5, 15, 30, 60, 180, 360, 720];
+const VENTANAS = [5, 15, 30, 60, 120, 180, 360, 720];
 
 /** Ventanas de intensidad compatibles con la resolución de las estaciones dadas (todas sin estación). */
 export function ventanasCompatibles(...estaciones: Array<SimatEstacion | undefined | null>) {
@@ -48,6 +48,7 @@ export function CriterioModal({
   const respaldo = (estacionId && respaldoId !== estacionId && estaciones.find((e) => e.id === respaldoId)) || null;
   const ventanas = ventanasCompatibles(estacion, respaldo);
   const ventanaInicial = criterio && ventanas.includes(criterio.ventanaMin) ? criterio.ventanaMin : ventanas.includes(60) ? 60 : ventanas[0];
+  const ventanaInundacion = criterio?.inundacion && ventanas.includes(criterio.inundacion.ventanaMin) ? criterio.inundacion.ventanaMin : ventanas.includes(120) ? 120 : ventanas[ventanas.length - 1];
   return (
     <Modal
       titulo={criterio ? "Editar criterio local" : "Configurar criterio local"}
@@ -56,6 +57,7 @@ export function CriterioModal({
         const sector = texto(d, "sector");
         const p = texto(d, "puerto");
         const mar = texto(d, "mar_m");
+        const inundacion = texto(d, "inundacion_mm");
         await guardarCriterio({
           id: criterio?.id,
           estacion: estacionId || null,
@@ -72,6 +74,7 @@ export function CriterioModal({
             preparacion: numeroCampo(d, "lluvia_preparacion"),
             respuesta: numeroCampo(d, "lluvia_respuesta"),
           },
+          inundacion: inundacion === "" ? null : { mm: Number(inundacion), ventanaMin: numeroCampo(d, "inundacion_ventana_min") },
           marM: mar === "" ? null : Number(mar),
           estadoValidacion: texto(d, "estado_validacion") as SimatEstadoValidacion,
           alertasPublicas: d.get("alertas_publicas") === "on",
@@ -81,8 +84,8 @@ export function CriterioModal({
       }}
     >
       <p className="meta">
-        Cada umbral de lluvia (mm/h en la ventana) da su nivel: desde vigilancia es Vigilancia, desde preparación es Preparación y desde respuesta es Respuesta. Si el sector desagua al mar, el mar alto sube un nivel; deja el
-        umbral de mar vacío si no influye. Si la estación principal no tiene un dato válido y vigente, el nivel se calcula con la de respaldo.
+        Cada umbral de lluvia (mm/h en la ventana) da su nivel: desde vigilancia es Vigilancia, desde preparación es Preparación y desde respuesta es Respuesta. La lluvia acumulada que alcanza el umbral de inundación también
+        da Respuesta; déjalo vacío si el sector no lo tiene. Si el sector desagua al mar, el mar alto sube un nivel; deja el umbral de mar vacío si no influye. Si la estación principal no tiene un dato válido y vigente, el nivel se calcula con la de respaldo.
       </p>
       <div className="field-grid">
         <label>
@@ -138,6 +141,20 @@ export function CriterioModal({
         <label>
           Umbral de respuesta (mm/h)
           <input name="lluvia_respuesta" type="number" min={0} step="any" required defaultValue={criterio?.lluvia.respuesta ?? ""} />
+        </label>
+        <label>
+          Umbral de inundación (mm acumulados) · opcional
+          <input name="inundacion_mm" type="number" min={0} step="any" placeholder="Sin umbral" defaultValue={criterio?.inundacion?.mm ?? ""} />
+        </label>
+        <label>
+          Acumulación del umbral de inundación (min)
+          <select key={`inund|${estacionId}|${respaldo?.id ?? ""}`} name="inundacion_ventana_min" defaultValue={String(ventanaInundacion)}>
+            {ventanas.map((w) => (
+              <option key={w} value={w}>
+                {w}
+              </option>
+            ))}
+          </select>
         </label>
         <label>
           Umbral de mar alto (m) · opcional

@@ -5,7 +5,7 @@
 // sector: sobre las barras de intensidad se dibuja la marea astronómica del
 // puerto (eje derecho) y los umbrales del criterio, y de fondo se pinta el nivel
 // de la escala de riesgo (Normal, Vigilancia, Preparación, Respuesta) que resulta
-// en cada momento. Puede seguir con el pronóstico horario de lluvia para ver los
+// en cada momento, con el umbral de inundación por lluvia acumulada si lo hay. Puede seguir con el pronóstico horario de lluvia para ver los
 // momentos de riesgo previstos. Puntero, flechas del teclado, periodo visible y
 // salto al máximo.
 
@@ -15,7 +15,7 @@ import { range, type TideExtreme, type TidePoint } from "@/lib/simat/graficos";
 import { nivelMarea } from "@/lib/simat/marinos";
 import { duracion, fechaDia, fechaHora, medida, numero } from "@/lib/simat/formato";
 import { Icono } from "./iconos";
-import { ESCALA, indiceLluvia, nivelConMar, type NivelEscala } from "./matriz";
+import { ESCALA, indiceConInundacion, nivelConMar, textoInundacion, type NivelEscala } from "./matriz";
 
 const TZ = "Pacific/Galapagos";
 const ejeHora = new Intl.DateTimeFormat("es-EC", { timeZone: TZ, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -62,12 +62,16 @@ interface Fila {
   probabilidad?: number | null;
   /** mm/h promedio en la ventana del criterio que termina en `fin`. */
   ventana?: number | null;
+  /** mm acumulados en la ventana del umbral de inundación que termina en `fin`. */
+  acumulado?: number | null;
 }
 interface Tramo {
   desde: number;
   hasta: number;
   nivel: NivelEscala;
   previsto: boolean;
+  /** El acumulado alcanza el umbral de inundación. */
+  inundacion: boolean;
 }
 
 export interface MareaExplorador {
@@ -100,15 +104,18 @@ function mareaMaxima(extremos: TideExtreme[], a: number, b: number): number | nu
 }
 
 /**
- * Nivel de la escala en un instante: el de la lluvia en la ventana y, si el
- * sector tiene umbral de mar comparable, uno más donde la marea lo alcanza
- * (sin dato de marea queda el de la lluvia, como en la API).
+ * Nivel de la escala en un instante: el de la lluvia en la ventana (Respuesta
+ * si el acumulado alcanza el umbral de inundación) y, si el sector tiene umbral
+ * de mar comparable, uno más donde la marea lo alcanza (sin dato de marea queda
+ * el de la lluvia, como en la API).
  */
-function nivelDe(ventana: number | null | undefined, mar: number | null, criterio: SimatCriterio, conMar: boolean): NivelEscala | null {
-  if (ventana == null) return null;
-  const indice = indiceLluvia(ventana, criterio.lluvia);
+function nivelDe(f: Fila, mar: number | null, criterio: SimatCriterio, conMar: boolean): NivelEscala | null {
+  if (f.ventana == null) return null;
+  const indice = indiceConInundacion(f.ventana, criterio.lluvia, criterio.inundacion, f.acumulado);
   return conMar && criterio.marM != null && mar != null ? nivelConMar(indice, mar >= criterio.marM) : ESCALA[indice];
 }
+
+const alcanzaInundacion = (f: Fila, criterio: SimatCriterio) => !!criterio.inundacion && f.acumulado != null && f.acumulado >= criterio.inundacion.mm;
 
 function ChipNivel({ nivel }: { nivel: NivelEscala }) {
   return (
@@ -176,6 +183,7 @@ export default function ExploradorLluvia({
   const conZonas = conCriterio;
   const marAplica = conCriterio && criterio?.marM != null && datumCompatible;
   const ventanaMin = criterio?.ventanaMin ?? step;
+  const inundacionMin = criterio?.inundacion?.ventanaMin ?? null;
 
   // Intervalos observados de toda la serie: cada lectura cierra un intervalo y
   // los huecos de la cadencia quedan como intervalos sin registro.
@@ -208,12 +216,12 @@ export default function ExploradorLluvia({
     const todas = observadas.filter((f) => f.fin > desde).concat(futuras);
     if (!conCriterio) return todas;
 
-    // Lluvia promedio en la ventana del criterio que termina en T: lo observado
-    // con la regla de cobertura de la API y, después del último dato, lo previsto.
+    // Lluvia acumulada en los `minutos` que terminan en T: lo observado con la
+    // regla de cobertura de la API y, después del último dato, lo previsto. Da
+    // el promedio en la ventana del criterio y el acumulado del umbral de inundación.
     const lecturas = records.map((r) => ({ t: Date.parse(r.time), r }));
-    const ventanaMs = ventanaMin * MIN;
-    const intensidadVentana = (T: number): number | null => {
-      const a = T - ventanaMs;
+    const totalVentana = (T: number, minutos: number): number | null => {
+      const a = T - minutos * MIN;
       let total = 0;
       if (a < end) {
         const hasta = Math.min(T, end);
@@ -234,10 +242,14 @@ export default function ExploradorLluvia({
         }
         if (cubierto < (T - desdePrevisto) * COBERTURA_MINIMA) return null;
       }
-      return (total * 60) / ventanaMin;
+      return total;
     };
-    return todas.map((f) => ({ ...f, ventana: intensidadVentana(f.fin) }));
-  }, [observadas, records, periodo, end, stepMs, mostrarPronostico, pronostico, conCriterio, ventanaMin]);
+    return todas.map((f) => {
+      const total = totalVentana(f.fin, ventanaMin);
+      const acumulado = inundacionMin == null ? null : totalVentana(f.fin, inundacionMin);
+      return { ...f, ventana: total == null ? null : (total * 60) / ventanaMin, acumulado: acumulado == null ? null : Math.round(acumulado * 100) / 100 };
+    });
+  }, [observadas, records, periodo, end, stepMs, mostrarPronostico, pronostico, conCriterio, ventanaMin, inundacionMin]);
 
   // Tramos continuos de cada nivel de la matriz: la lluvia es la del intervalo
   // que contiene el instante y el mar, la curva de marea en ese instante.
@@ -252,13 +264,14 @@ export default function ExploradorLluvia({
       while (j < filas.length - 1 && filas[j].fin <= t) j++;
       const f = filas[j];
       const mar = marAplica && marea ? mareaMaxima(marea.extremos, t, t + paso) : null;
-      const nivel = f.inicio <= t && t < f.fin ? nivelDe(f.ventana, mar, criterio, marAplica) : null;
+      const nivel = f.inicio <= t && t < f.fin ? nivelDe(f, mar, criterio, marAplica) : null;
       if (!nivel) continue;
       const previsto = t >= end;
+      const inundacion = alcanzaInundacion(f, criterio);
       const hasta = Math.min(t + paso, t1);
       const ultimo = res[res.length - 1];
-      if (ultimo && ultimo.nivel === nivel && ultimo.previsto === previsto && ultimo.hasta === t) ultimo.hasta = hasta;
-      else res.push({ desde: t, hasta, nivel, previsto });
+      if (ultimo && ultimo.nivel === nivel && ultimo.previsto === previsto && ultimo.inundacion === inundacion && ultimo.hasta === t) ultimo.hasta = hasta;
+      else res.push({ desde: t, hasta, nivel, previsto, inundacion });
     }
     return res;
   }, [conZonas, marAplica, criterio, marea, filas, end]);
@@ -754,7 +767,7 @@ export default function ExploradorLluvia({
       .sort((a, b) => a - b);
     return difs.length >= 6 ? difs[Math.floor(difs.length / 2)] : null;
   }, [marea]);
-  const nivelFila = fila && conZonas && criterio ? nivelDe(fila.ventana, marFila, criterio, marAplica) : null;
+  const nivelFila = fila && conZonas && criterio ? nivelDe(fila, marFila, criterio, marAplica) : null;
 
   return (
     <>
@@ -894,6 +907,9 @@ export default function ExploradorLluvia({
             <p className="meta">
               Cada zona compara la lluvia promedio en {duracion(ventanaMin)} con los umbrales del sector: vigilancia desde {medida(criterio.lluvia.vigilancia)}, preparación desde {medida(criterio.lluvia.preparacion)} y respuesta
               desde {medida(criterio.lluvia.respuesta)} mm/h.{" "}
+              {criterio.inundacion
+                ? `Además, ${medida(criterio.inundacion.mm)} mm acumulados en ${duracion(criterio.inundacion.ventanaMin)} o menos llevan a Respuesta (umbral de inundación). `
+                : ""}
               {criterio.marM == null
                 ? "El sector no tiene umbral de mar: la marea se muestra como referencia y no cambia el nivel."
                 : !hayMarea
@@ -915,6 +931,7 @@ export default function ExploradorLluvia({
                   <button type="button" onClick={() => seleccionar(filaEn(z.desde))}>
                     <ChipNivel nivel={z.nivel} />
                     <span>{rangoTramo(z)}</span>
+                    {z.inundacion && criterio?.inundacion ? <em>inundación · {textoInundacion(criterio.inundacion)}</em> : null}
                     {z.previsto ? <em>previsto</em> : null}
                   </button>
                 </li>
@@ -959,6 +976,12 @@ export default function ExploradorLluvia({
                   {ventanaMin !== step ? (
                     <>
                       Promedio en {duracion(ventanaMin)}: <b>{fila.ventana == null ? "sin dato completo" : `${medida(Math.round(fila.ventana * 100) / 100)} mm/h`}</b>
+                      {" · "}
+                    </>
+                  ) : null}
+                  {criterio?.inundacion ? (
+                    <>
+                      Acumulado en {duracion(criterio.inundacion.ventanaMin)}: <b>{fila.acumulado == null ? "sin dato completo" : `${medida(fila.acumulado)} mm`}</b>
                       {" · "}
                     </>
                   ) : null}

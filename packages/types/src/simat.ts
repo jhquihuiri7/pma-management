@@ -163,8 +163,9 @@ export interface SimatPronostico {
 /**
  * Escala de riesgo por lluvia (umbrales del equipo técnico, migración 0044):
  * la lluvia promedio en la ventana del criterio frente a tres umbrales da el
- * nivel; si el sector tiene umbral de mar y el mar observado lo alcanza, el
- * nivel sube uno (hasta Respuesta).
+ * nivel; la lluvia acumulada que alcanza el umbral de inundación (0053) lo
+ * lleva a Respuesta; si el sector tiene umbral de mar y el mar observado lo
+ * alcanza, el nivel sube uno (hasta Respuesta).
  */
 export const SIMAT_NIVELES_RIESGO = ["Normal", "Vigilancia", "Preparación", "Respuesta"] as const;
 export type SimatNivelRiesgo = (typeof SIMAT_NIVELES_RIESGO)[number];
@@ -177,6 +178,16 @@ export interface SimatUmbralesLluvia {
   vigilancia: number;
   preparacion: number;
   respuesta: number;
+}
+
+/**
+ * Umbral de inundación por lluvia acumulada (0053): `mm` o más en los últimos
+ * `ventanaMin` minutos llevan el sector a Respuesta aunque la intensidad de la
+ * escala no llegue («60 mm en 2 horas o menos ya generan inundaciones»).
+ */
+export interface SimatUmbralInundacion {
+  mm: number;
+  ventanaMin: number;
 }
 
 export interface SimatCriterio {
@@ -194,6 +205,8 @@ export interface SimatCriterio {
   vigenciaMin: number;
   desfaseMin: number;
   lluvia: SimatUmbralesLluvia;
+  /** Lluvia acumulada que lleva a Respuesta; null = el sector no tiene umbral de inundación. */
+  inundacion: SimatUmbralInundacion | null;
   /** Umbral de mar alto en `datum`; null = el mar no modifica el nivel. */
   marM: number | null;
   estadoValidacion: SimatEstadoValidacion;
@@ -218,6 +231,8 @@ export interface SimatCriterioEntrada {
   vigenciaMin: number;
   desfaseMin: number;
   lluvia: SimatUmbralesLluvia;
+  /** Sin el campo, una edición conserva el umbral de inundación que tenía el criterio. */
+  inundacion?: SimatUmbralInundacion | null;
   marM: number | null;
   estadoValidacion: SimatEstadoValidacion;
   alertasPublicas: boolean;
@@ -231,8 +246,13 @@ export interface SimatEvaluacion {
   nivel: SimatNivelRiesgo | null;
   /** El mismo cálculo aunque el criterio no esté activo (experimental, orientativo). */
   nivelOrientativo: SimatNivelRiesgo | null;
-  /** Nivel que da solo la lluvia, antes de considerar el mar. */
+  /** Nivel que da solo la lluvia (intensidad e inundación), antes de considerar el mar. */
   nivelLluvia: SimatNivelRiesgo | null;
+  /**
+   * Lluvia acumulada en la ventana del umbral de inundación; null si el sector
+   * no tiene ese umbral. `alcanzado` es null si no hay un acumulado completo.
+   */
+  inundacion: { acumuladoMm: number | null; alcanzado: boolean | null } | null;
   /** true/false si el mar se comparó con su umbral; null si no hay umbral o dato. */
   marAlto: boolean | null;
   /** Por qué no hay nivel oficial (o tampoco orientativo). */

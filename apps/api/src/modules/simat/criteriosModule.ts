@@ -22,6 +22,8 @@ function aCriterio(row: CriterioRow): SimatCriterio {
     vigenciaMin: row.vigenciaMin,
     desfaseMin: row.desfaseMin,
     lluvia: { vigilancia: row.lluviaVigilancia, preparacion: row.lluviaPreparacion, respuesta: row.lluviaRespuesta },
+    inundacion:
+      row.inundacionMm != null && row.inundacionVentanaMin != null ? { mm: row.inundacionMm, ventanaMin: row.inundacionVentanaMin } : null,
     marM: row.marM,
     estadoValidacion: row.estadoValidacion as SimatEstadoValidacion,
     alertasPublicas: row.alertasPublicas,
@@ -44,21 +46,31 @@ export async function listarCriterios(): Promise<SimatCriterio[]> {
 export async function guardarCriterio(entrada: SimatCriterioEntrada, usuario: { id: string; name: string }): Promise<SimatCriterio> {
   const estacion = entrada.estacion ? await obtenerEstacion(entrada.estacion) : null;
   if (entrada.estacion && !estacion) throw NotFound("Seleccione una estación del inventario.");
-  // Sin el campo (un cliente anterior), la edición conserva el respaldo que había.
+  // Sin el campo (un cliente anterior), la edición conserva el respaldo y el
+  // umbral de inundación que había.
   let idRespaldo = entrada.estacionRespaldo;
-  if (idRespaldo === undefined && entrada.id) {
+  let inundacion = entrada.inundacion;
+  if ((idRespaldo === undefined || inundacion === undefined) && entrada.id) {
     const [actual] = await getDb()
-      .select({ estacionRespaldoId: simatCriterios.estacionRespaldoId })
+      .select({
+        estacionRespaldoId: simatCriterios.estacionRespaldoId,
+        inundacionMm: simatCriterios.inundacionMm,
+        inundacionVentanaMin: simatCriterios.inundacionVentanaMin,
+      })
       .from(simatCriterios)
       .where(eq(simatCriterios.id, entrada.id))
       .limit(1);
-    idRespaldo = actual?.estacionRespaldoId ?? null;
+    if (idRespaldo === undefined) idRespaldo = actual?.estacionRespaldoId ?? null;
+    if (inundacion === undefined) {
+      inundacion =
+        actual?.inundacionMm != null && actual.inundacionVentanaMin != null ? { mm: actual.inundacionMm, ventanaMin: actual.inundacionVentanaMin } : null;
+    }
   }
   const estacionRespaldo = idRespaldo ? await obtenerEstacion(idRespaldo) : null;
   if (idRespaldo && !estacionRespaldo) throw NotFound("Seleccione una estación de respaldo del inventario.");
   let validado;
   try {
-    validado = construirCriterio(entrada, estacion, estacionRespaldo);
+    validado = construirCriterio({ ...entrada, inundacion }, estacion, estacionRespaldo);
   } catch (err) {
     throw BadRequest(err instanceof Error ? err.message : "Criterio inválido.");
   }
@@ -77,6 +89,9 @@ export async function guardarCriterio(entrada: SimatCriterioEntrada, usuario: { 
     lluviaVigilancia: validado.lluvia.vigilancia,
     lluviaPreparacion: validado.lluvia.preparacion,
     lluviaRespuesta: validado.lluvia.respuesta,
+    ...(inundacion === undefined
+      ? {}
+      : { inundacionMm: validado.inundacion?.mm ?? null, inundacionVentanaMin: validado.inundacion?.ventanaMin ?? null }),
     marM: validado.marM,
     estadoValidacion: validado.estadoValidacion,
     alertasPublicas: validado.alertasPublicas,

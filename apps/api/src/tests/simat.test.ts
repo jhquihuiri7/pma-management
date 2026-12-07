@@ -142,14 +142,18 @@ const ESTACION: SimatEstacion = {
 const CRITERIO: SimatCriterio = {
   id: "c1", estacion: ESTACION.id, estacionRespaldo: null, isla: "Santa Cruz", puerto: "Isla Santa Cruz", datum: "MLWS",
   sector: "Malecón", respaldo: "Estudio de drenaje", ventanaMin: 60, vigenciaMin: 60, desfaseMin: 30,
-  lluvia: { vigilancia: 5, preparacion: 15, respuesta: 25 }, marM: 2, estadoValidacion: "validado",
+  lluvia: { vigilancia: 5, preparacion: 15, respuesta: 25 }, inundacion: null, marM: 2, estadoValidacion: "validado",
   alertasPublicas: false, activo: true, actualizadoPor: "técnico", actualizadoEn: "2026-11-17T15:00:00Z",
 };
 
-function lluvia(intensidad: number, fin = "2026-11-17T15:55:00Z"): SimatSerieLluvia {
+function lluvia(intensidad: number, fin = "2026-11-17T15:55:00Z", total2h?: number | null): SimatSerieLluvia {
+  const dosHoras = total2h === undefined ? [] : [{
+    minutes: 120, total: total2h, intensity: total2h == null ? null : total2h / 2, valid: total2h == null ? 10 : 24, expected: 24,
+    reason: total2h == null ? "Serie incompleta" : "Completo",
+  }];
   return {
     estacion: ESTACION.id, paso: 5,
-    windows: [{ minutes: 60, total: intensidad, intensity: intensidad, valid: 12, expected: 12, reason: "Completo" }],
+    windows: [{ minutes: 60, total: intensidad, intensity: intensidad, valid: 12, expected: 12, reason: "Completo" }, ...dosHoras],
     recent: [],
     latest: { time: fin, value: 1, quality: "válido", source: "IERSE" },
   };
@@ -210,6 +214,55 @@ test("scale: an inactive (experimental) criterion is only indicative", () => {
   assert.match(experimental.motivos.join(" "), /experimentales/);
 });
 
+test("flood: 60 mm accumulated in 2 h gives Respuesta even below the intensity threshold", () => {
+  const conInundacion: SimatCriterio = { ...CRITERIO, marM: null, inundacion: { mm: 60, ventanaMin: 120 } };
+  // 40 mm in the first hour and 20 in the last: the last hour alone is Preparación.
+  const inunda = evaluar(conInundacion, ESTACION, lluvia(20, undefined, 60), [], RELOJ);
+  assert.equal(inunda.nivel, "Respuesta");
+  assert.equal(inunda.nivelLluvia, "Respuesta");
+  assert.deepEqual(inunda.inundacion, { acumuladoMm: 60, alcanzado: true });
+  assert.equal(inunda.lluvia.valor, 20);
+  assert.match(inunda.avisos.join(" "), /60 mm en 2 h \(umbral de inundación 60 mm\): inundaciones probables/);
+  assert.deepEqual(inunda.motivos, []);
+
+  const bajo = evaluar(conInundacion, ESTACION, lluvia(20, undefined, 59.5), [], RELOJ);
+  assert.equal(bajo.nivel, "Preparación");
+  assert.deepEqual(bajo.inundacion, { acumuladoMm: 59.5, alcanzado: false });
+  assert.deepEqual(bajo.avisos, []);
+
+  // The intensity scale still works on its own.
+  assert.equal(evaluar(conInundacion, ESTACION, lluvia(30, undefined, 30), [], RELOJ).nivel, "Respuesta");
+
+  // Without a complete 2-hour window: level by intensity, with a note.
+  const sinDosHoras = evaluar(conInundacion, ESTACION, lluvia(16, undefined, null), [], RELOJ);
+  assert.equal(sinDosHoras.nivel, "Preparación");
+  assert.deepEqual(sinDosHoras.inundacion, { acumuladoMm: null, alcanzado: null });
+  assert.match(sinDosHoras.avisos.join(" "), /acumulada en 2 h completa/);
+
+  // Without a flood threshold nothing changes.
+  const sinUmbral = evaluar({ ...conInundacion, inundacion: null }, ESTACION, lluvia(20, undefined, 80), [], RELOJ);
+  assert.equal(sinUmbral.nivel, "Preparación");
+  assert.equal(sinUmbral.inundacion, null);
+
+  // No valid rain: no level and no flood check.
+  const vieja = evaluar(conInundacion, ESTACION, lluvia(20, "2026-11-17T13:00:00Z", 80), [], RELOJ);
+  assert.equal(vieja.nivelOrientativo, null);
+  assert.deepEqual(vieja.inundacion, { acumuladoMm: null, alcanzado: null });
+
+  // Inactive criterion: indicative Respuesta.
+  assert.equal(evaluar({ ...conInundacion, activo: false }, ESTACION, lluvia(2, undefined, 61), [], RELOJ).nivelOrientativo, "Respuesta");
+});
+
+test("flood: the 2-hour window adds every reading in it", () => {
+  // 24 readings every 5 min: 40 mm in the first hour, 20 mm in the last one.
+  const serie = construirSerie("X", lecturas("2026-11-17T15:55:00Z", 5, [...Array(12).fill(20 / 12), ...Array(12).fill(40 / 12)]), 5);
+  assert.equal(serie.windows.find((w) => w.minutes === 120)!.total, 60);
+  assert.equal(serie.windows.find((w) => w.minutes === 60)!.intensity, 20);
+  // An hourly station: two readings.
+  const horaria = construirSerie("X", lecturas("2026-11-17T15:00:00Z", 60, [25, 35]), 60);
+  assert.equal(horaria.windows.find((w) => w.minutes === 120)!.total, 60);
+});
+
 test("criteria: window compatible with the station and port on its island", () => {
   const base = {
     puerto: "Isla Santa Cruz", datum: "MLWS", sector: "Malecón", respaldo: "Estudio",
@@ -223,6 +276,11 @@ test("criteria: window compatible with the station and port on its island", () =
   assert.throws(() => construirCriterio({ ...base, lluvia: { vigilancia: -1, preparacion: 15, respuesta: 25 } }, ESTACION), /lluvia_vigilancia/);
   assert.throws(() => construirCriterio({ ...base, lluvia: { vigilancia: 5, preparacion: 30, respuesta: 25 } }, ESTACION), /menor a mayor/);
   assert.equal(construirCriterio({ ...base, marM: null }, ESTACION).marM, null);
+  assert.equal(construirCriterio(base, ESTACION).inundacion, null);
+  assert.deepEqual(construirCriterio({ ...base, inundacion: { mm: 60, ventanaMin: 120 } }, { ...ESTACION, pasoMin: 60 }).inundacion, { mm: 60, ventanaMin: 120 });
+  assert.throws(() => construirCriterio({ ...base, inundacion: { mm: 0, ventanaMin: 120 } }, ESTACION), /inundacion_mm/);
+  assert.throws(() => construirCriterio({ ...base, inundacion: { mm: 60, ventanaMin: 90 } }, ESTACION), /inundación/);
+  assert.throws(() => construirCriterio({ ...base, inundacion: { mm: 60, ventanaMin: 30 } }, { ...ESTACION, pasoMin: 60 }), /inundación/);
   // Without a station the island comes from the port.
   const isabela = construirCriterio({ ...base, puerto: "Puerto Villamil", ventanaMin: 60 }, null);
   assert.equal(isabela.isla, "Isabela");
