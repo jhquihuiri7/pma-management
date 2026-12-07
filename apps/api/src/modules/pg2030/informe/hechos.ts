@@ -124,13 +124,20 @@ export interface Hechos {
   sinAccionesSiglas: string[];
   /** Strategic objective text per axis id. */
   objetivos: Map<string, string>;
-  /** Institutions with goals that count at the cutoff (charts 5 and 7). */
+  /**
+   * Institutions that count at the cutoff (charts 5 and 7): since 2026-12-04,
+   * every obligated one, those that reported nothing at 0 %.
+   */
   cuentan: Pg2030DashboardInstitucion[];
   /** Institutions with goals to report in the cutoff. */
   obligadas: Pg2030DashboardInstitucion[];
+  /** Obligated institutions that reported none of their goals and saved nothing ("No reportó"), out of the traffic-light groups. */
+  noReportaron: Pg2030DashboardInstitucion[];
+  /** Goals that count: every goal to report at the cutoff. */
   metasQueCuentan: number;
+  /** By physical traffic light, without the institutions that did not report. */
   fisicoPor: Record<Pg2030Semaforo, Pg2030DashboardInstitucion[]>;
-  presupuestoPor: Record<Pg2030Semaforo | "sin_presupuesto", Pg2030DashboardInstitucion[]>;
+  presupuestoPor: Record<Pg2030Semaforo | "sin_presupuesto" | "no_reporto", Pg2030DashboardInstitucion[]>;
   coherenciaPor: Record<Pg2030Coherencia, Pg2030DashboardInstitucion[]>;
   /** Goals per contribution category, all axes together. */
   porCategoria: Record<string, number>;
@@ -144,18 +151,21 @@ export function leerHechos(
   const porSigla = (a: Pg2030DashboardInstitucion, b: Pg2030DashboardInstitucion) => a.institucion.sigla.localeCompare(b.institucion.sigla);
   const cuentan = d.instituciones.filter((i) => i.cuenta).sort(porSigla);
   const obligadas = d.instituciones.filter((i) => i.estadoReporte !== "no_obligada").sort(porSigla);
+  const noReporto = (i: Pg2030DashboardInstitucion) => i.coherencia === "no_reporto";
+  const noReportaron = cuentan.filter(noReporto);
 
   const fisicoPor: Hechos["fisicoPor"] = { verde: [], amarillo: [], rojo: [], sin_avance: [] };
-  for (const i of cuentan) if (i.fisico.semaforo) fisicoPor[i.fisico.semaforo].push(i);
+  for (const i of cuentan) if (i.fisico.semaforo && !noReporto(i)) fisicoPor[i.fisico.semaforo].push(i);
   for (const k of Object.keys(fisicoPor) as Pg2030Semaforo[]) fisicoPor[k].sort((a, b) => b.fisico.valor! - a.fisico.valor! || porSigla(a, b));
 
-  const presupuestoPor: Hechos["presupuestoPor"] = { verde: [], amarillo: [], rojo: [], sin_avance: [], sin_presupuesto: [] };
+  const presupuestoPor: Hechos["presupuestoPor"] = { verde: [], amarillo: [], rojo: [], sin_avance: [], sin_presupuesto: [], no_reporto: [] };
   for (const i of cuentan) {
-    if (i.presupuesto.sinPresupuesto || !i.presupuesto.semaforo) presupuestoPor.sin_presupuesto.push(i);
+    if (noReporto(i)) presupuestoPor.no_reporto.push(i);
+    else if (i.presupuesto.sinPresupuesto || !i.presupuesto.semaforo) presupuestoPor.sin_presupuesto.push(i);
     else presupuestoPor[i.presupuesto.semaforo].push(i);
   }
 
-  const coherenciaPor: Hechos["coherenciaPor"] = { coherente: [], sin_financiamiento: [], incoherencia_brecha: [], no_aplica: [] };
+  const coherenciaPor: Hechos["coherenciaPor"] = { coherente: [], sin_financiamiento: [], incoherencia_brecha: [], no_aplica: [], no_reporto: [] };
   for (const i of cuentan) coherenciaPor[i.coherencia].push(i);
 
   const porCategoria: Record<string, number> = {};
@@ -169,6 +179,7 @@ export function leerHechos(
     objetivos: extra.objetivos,
     cuentan,
     obligadas,
+    noReportaron,
     metasQueCuentan: d.instituciones.reduce((s, i) => s + i.metas.filter((m) => m.cuenta).length, 0),
     fisicoPor,
     presupuestoPor,

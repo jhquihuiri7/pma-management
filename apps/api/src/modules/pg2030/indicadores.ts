@@ -25,6 +25,8 @@ export interface MesDatos {
   presupuestoPlanificado: number;
   fisicoEjecutado: number | null;
   presupuestoDevengado: number | null;
+  /** Milestones reached, as written in the month's report. */
+  hitosAlcanzados?: string | null;
   reportado: boolean;
 }
 
@@ -34,14 +36,28 @@ export type EstadoPresupuesto = "calculable" | "no_aplica" | "devengado_sin_prog
 export interface MetaAlCorte {
   /** Σ physical plan + Σ budget plan, January → cutoff, above zero (§9.7). */
   aReportar: boolean;
-  /** Every required month of the quarter saved (§9.7). */
+  /** Every required month of the quarter saved: the institution's matrix "came" (§9.7). */
+  guardada: boolean;
+  /**
+   * To report, saved, and something to show from January to the cutoff:
+   * physical execution, accrual or a milestone written (§9.7, the rule of the
+   * quarterly Word report).
+   */
   reportada: boolean;
+  /**
+   * To report and not reported (§9.3): it counts with 0 % in physical progress
+   * and with no accrual, whatever it saved. Always `aReportar && !reportada`.
+   */
+  sinInformacion: boolean;
+  /** Among `sinInformacion`: saved, but empty or with zeros ("vacía o con cero"). */
+  vacia: boolean;
+  /** `ejecutado` is what was saved (shown); `avance` is what counts, 0 when not reported. */
   fisico: { planificado: number; ejecutado: number; avance: number | null; estado: EstadoFisico };
   presupuesto: {
     planificado: number;
     /** What was actually accrued, uncapped: informative only (§9.2). */
     devengado: number;
-    /** min(accrued, planned): what every total and average uses (decision D3). */
+    /** min(accrued, planned), 0 when not reported: what every total and average uses (decision D3). */
     computable: number;
     avance: number | null;
     estado: EstadoPresupuesto;
@@ -49,10 +65,11 @@ export interface MetaAlCorte {
 }
 
 /**
- * One goal at a cutoff (§9.1, §9.2, §9.7). `hasta` is the last month counted
- * (the quarter's end, or the last finished month while the cutoff is still
- * open); `exigidos` are the quarter's months that must be saved to count as
- * reported. A month never saved counts as 0.
+ * One goal at a cutoff (§9.1, §9.2, §9.3, §9.7). `hasta` is the last month
+ * counted (the quarter's end, or the last finished month while the cutoff is
+ * still open); `exigidos` are the quarter's months that must be saved. A goal
+ * that was not reported counts with 0, physical and accrual, as in the
+ * quarterly Word report: what it saved is only shown.
  */
 export function metaAlCorte(meses: MesDatos[], hasta: number, exigidos: number[]): MetaAlCorte {
   const dentro = meses.filter((m) => m.mes <= hasta);
@@ -62,19 +79,29 @@ export function metaAlCorte(meses: MesDatos[], hasta: number, exigidos: number[]
   const presPlan = sum((m) => m.presupuestoPlanificado);
   const dev = sum((m) => m.presupuestoDevengado);
 
+  const porMes = new Map(meses.map((m) => [m.mes, m]));
+  const aReportar = fisPlan + presPlan > 0;
+  const guardada = exigidos.length > 0 && exigidos.every((mes) => porMes.get(mes)?.reportado === true);
+  const conInformacion = dentro.some(
+    (m) => m.reportado && ((m.fisicoEjecutado ?? 0) > 0 || (m.presupuestoDevengado ?? 0) > 0 || (m.hitosAlcanzados ?? "").trim() !== ""),
+  );
+  const reportada = aReportar && guardada && conInformacion;
+
   const fisico: MetaAlCorte["fisico"] = fisPlan > 0
-    ? { planificado: fisPlan, ejecutado: fisEj, avance: Math.min(fisEj / fisPlan, 1), estado: "calculable" }
+    ? { planificado: fisPlan, ejecutado: fisEj, avance: reportada ? Math.min(fisEj / fisPlan, 1) : 0, estado: "calculable" }
     : { planificado: 0, ejecutado: fisEj, avance: null, estado: fisEj > 0 ? "ejecutado_sin_programacion" : "sin_programacion" };
 
-  const computable = Math.min(dev, presPlan);
+  const computable = reportada ? Math.min(dev, presPlan) : 0;
   const presupuesto: MetaAlCorte["presupuesto"] = presPlan > 0
     ? { planificado: presPlan, devengado: dev, computable, avance: computable / presPlan, estado: "calculable" }
     : { planificado: 0, devengado: dev, computable: 0, avance: null, estado: dev > 0 ? "devengado_sin_programacion" : "no_aplica" };
 
-  const porMes = new Map(meses.map((m) => [m.mes, m]));
   return {
-    aReportar: fisPlan + presPlan > 0,
-    reportada: exigidos.length > 0 && exigidos.every((mes) => porMes.get(mes)?.reportado === true),
+    aReportar,
+    guardada,
+    reportada,
+    sinInformacion: aReportar && !reportada,
+    vacia: aReportar && !reportada && guardada,
     fisico,
     presupuesto,
   };
@@ -89,14 +116,26 @@ export interface InstitucionAlCorte {
   coherencia: Pg2030Coherencia;
 }
 
-/** §9.4 and §9.6 over the goals that count (reported at the cutoff). */
+/**
+ * §9.4 and §9.6 over the goals that count: every goal to report at the
+ * cutoff, the unreported ones at 0. An institution that reported none of them
+ * is "No reportó" (decision of 2026-12-04): its 0 % is not a coherence between
+ * two measured advances.
+ */
 export function institucionAlCorte(metas: MetaAlCorte[]): InstitucionAlCorte {
   const fisico = promedio(metas.flatMap((m) => (m.fisico.avance === null ? [] : [m.fisico.avance])));
   const conPresupuesto = metas.filter((m) => m.presupuesto.avance !== null);
   const presupuesto = promedio(conPresupuesto.map((m) => m.presupuesto.avance!));
   const sinPresupuesto = conPresupuesto.length === 0;
   const computable = metas.reduce((s, m) => s + m.presupuesto.computable, 0);
-  return { fisico, presupuesto, sinPresupuesto, computable, coherencia: coherencia(fisico, presupuesto, sinPresupuesto, computable) };
+  const noReporto = metas.length > 0 && metas.every((m) => !m.reportada);
+  return {
+    fisico,
+    presupuesto,
+    sinPresupuesto,
+    computable,
+    coherencia: noReporto ? "no_reporto" : coherencia(fisico, presupuesto, sinPresupuesto, computable),
+  };
 }
 
 /** §9.6, in order; the first rule that holds wins. Compared in percentage points. */
@@ -130,12 +169,15 @@ export interface Dinero {
   metas: number;
 }
 
-/** Dollar totals (§9.4): Σ computable ÷ Σ planned over the goals with a budget. */
+/**
+ * Dollar totals (§9.4): Σ computable ÷ Σ planned over the goals with a budget.
+ * `devengado` (informative, uncapped) adds only what was reported.
+ */
 export function dinero(metas: MetaAlCorte[]): Dinero {
   const conPresupuesto = metas.filter((m) => m.presupuesto.planificado > 0);
   const planificado = conPresupuesto.reduce((s, m) => s + m.presupuesto.planificado, 0);
   const computable = conPresupuesto.reduce((s, m) => s + m.presupuesto.computable, 0);
-  const devengado = metas.reduce((s, m) => s + m.presupuesto.devengado, 0);
+  const devengado = metas.reduce((s, m) => s + (m.reportada ? m.presupuesto.devengado : 0), 0);
   const avance = planificado > 0 ? computable / planificado : null;
   return {
     planificado,

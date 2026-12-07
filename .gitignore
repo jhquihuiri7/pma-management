@@ -44,7 +44,12 @@ next-env.d.ts
 # Respaldos locales de la base de datos y documentos internos (repo público)
 /respaldo_*.sql
 /6.1 Informe PG2030 2026 1T vf 10abr26.docx
+/6.1_Informe_PG2030_*.docx
 /resultado_final.xlsx
+/PG2030_Consolidado metas año *.xlsx
+/reporte_gestion_final_*.xlsx
+/T3/
+/resultado_final_*.xlsx
 # Insumos subidos a la raíz para cargas y pruebas (planificación 2027, capas, vistas previas)
 /1.1 PG2030_*.xlsx
 /Instructivo planificación *.docx

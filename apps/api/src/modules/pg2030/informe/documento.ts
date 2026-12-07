@@ -39,6 +39,7 @@ import {
   textoCoherencia,
   textoCumplimiento,
   textoProgramacion,
+  textoResumenPlan,
   textosAlineacion,
   textosAvanceFisico,
   textosPresupuesto,
@@ -97,16 +98,23 @@ const FECHA_PORTADA = /^\s*\d{1,2} de \p{L}+ del \d{4}\s*$/u;
 const OFICIOS_METAS = /Mediante .*?, el CGREG/;
 const CONVOCADAS = /\d+ instituciones públicas/;
 
+/** The zero rule in the methodology (2026-12-04), in place of the template's paragraph on excluded reports. */
+export const METODOLOGIA_CEROS =
+  "Para el procesamiento de la información, la evaluación se realiza sobre todas las metas que las instituciones debían reportar en el período: " +
+  "las metas que no fueron reportadas, o que se reportaron vacías o con cero, se contabilizan con 0% de avance físico y presupuestario. " +
+  "De esta manera, los promedios reflejan el cumplimiento frente a todo lo programado y no solo frente a lo reportado.";
+
 /** [position, text it must contain]: every template paragraph the report uses by position. */
 const POSICIONES: Array<[number, string | RegExp]> = [
   [8, "Informe Técnico"], [9, NRO_INFORME], [11, "Dirección de Gestión de Territorio"],
   [14, "Período Enero – Marzo 2026"], [17, FECHA_PORTADA], [26, "Contenido"],
-  [38, "ENERO – MARZO 2026"], [40, "Marco legal"], [52, "Antecedentes"], [73, "Requerimiento de metas"],
+  [38, "ENERO – MARZO 2026"], [40, "Marco legal"], [52, "Antecedentes"], [67, "hitos al 2030"], [73, "Requerimiento de metas"],
   [75, CONVOCADAS], [77, "Formalización de delegados técnicos"], [78, "período 2026-2030"],
   [80, "Requerimiento de avances primer trimestre"], [82, "la DGTAR solicitó a las instituciones públicas"],
   [84, "De acuerdo con la programación"], [86, "al primer trimestre"], [88, "instituciones cumplieron"],
   [91, "Metodología de seguimiento"], [95, "PG2030_2026_INSTITUCIÓN"], [107, "Rangos de cumplimiento"],
-  [110, "Elaboración"], [122, "primer trimestre de 2026"], [124, "Limitaciones"], [128, "Objetivo general"],
+  [110, "Elaboración"], [112, "en tres estados"], [116, "Incoherencia:"], [118, "excluidos del análisis cuantitativo"],
+  [122, "primer trimestre de 2026"], [124, "Limitaciones"], [128, "Objetivo general"],
   [130, "primer trimestre de 2026"], [132, "Ejercicio fiscal Enero – Marzo 2026"],
   [134, "Metas planteadas en el Ejercicio Fiscal 2026"], [136, "requerimiento de metas 2026"],
   [138, "instituciones definieron metas"], [143, "Así también"], [147, "Alineación de la planificación"],
@@ -175,6 +183,7 @@ export function armarInforme(
   const color = (hex: string) => hex.replace("#", "").toUpperCase();
   const semaforo = (s: Pg2030Semaforo | null): Trozo[] => (s ? [{ punto: color(d.leyenda.semaforo[s].color) }, " "] : []);
   const conPunto = (s: Pg2030Semaforo | null, texto: string): Celda => [...semaforo(s), texto];
+  const noReporto = (texto: string): Celda => [{ punto: color(d.leyenda.coherencia.no_reporto.color) }, " ", `${texto} (${d.leyenda.coherencia.no_reporto.label})`];
 
   const cuerpo: string[] = [];
   const entradas: EntradaIndice[] = [];
@@ -248,7 +257,9 @@ export function armarInforme(
   // ---- 2. Antecedentes
   cuerpo.push(E(52));
   enIndice(E(52), 1, "2.");
-  rango(53, 72);
+  rango(53, 66);
+  cuerpo.push(reemplazarTodo(E(67), textoResumenPlan(d.resumenPlan)));
+  rango(68, 72);
   subtituloLiteral(E(73));
   literal(74);
   const oficiosMetas = campos.oficiosMetas.trim().replace(/[.,;\s]+$/, "");
@@ -283,7 +294,21 @@ export function armarInforme(
   enIndice(E(91), 1, "3.");
   rango(92, 94);
   cuerpo.push(reemplazar(reemplazar(E(95), "PG2030_2026_INSTITUCIÓN", `PG2030_${p.anio}_INSTITUCIÓN`), "ejercicio fiscal 2026", `ejercicio fiscal ${p.anio}`));
-  rango(96, 121);
+  rango(96, 111);
+  // Since 2026-12-04 every goal to report counts, reported or not: the coherence
+  // states gain "No reportó" and the template's paragraph on reports "excluidos
+  // del análisis cuantitativo" (the system excludes nothing) states the zero rule.
+  cuerpo.push(reemplazar(E(112), "en tres estados", "en los siguientes estados"));
+  rango(113, 116);
+  cuerpo.push(
+    parrafo(
+      [{ t: "No reportó:", b: true }, " La institución no reportó ninguna de las metas que debía reportar en el período; su avance físico se registra con 0% y no se evalúa su coherencia."],
+      pPrDe(E(116)),
+    ),
+  );
+  literal(117);
+  cuerpo.push(reemplazarTodo(E(118), METODOLOGIA_CEROS));
+  rango(119, 121);
   cuerpo.push(reemplazar(E(122), "primer trimestre de 2026", `${p.ordinal} trimestre de ${p.anio}`));
   literal(123);
   cuerpo.push(E(124));
@@ -318,11 +343,17 @@ export function armarInforme(
   const alineacion = textosAlineacion(h);
   cuerpo.push(parrafo(alineacion.intro), vacio(), parrafo(alineacion.hallazgo), vacio());
   analisis("alineacion");
-  const ejes = d.alineacion.porEje.filter((e) => e.total > 0);
+  // The quarterly report's order: Comunidad, Economía, Entorno, Hábitat, Gobernanza (by the axis letter in its name).
+  const ORDEN_EJES = ["C", "N", "E", "H", "G"];
+  const lugar = (nombre: string) => {
+    const k = ORDEN_EJES.indexOf(letraEje(nombre) ?? "");
+    return k === -1 ? ORDEN_EJES.length : k;
+  };
+  const ejes = d.alineacion.porEje.filter((e) => e.total > 0).sort((a, b) => lugar(a.eje.nombre) - lugar(b.eje.nombre));
   if (ejes.length) {
     const categorias = ORDEN_CATEGORIAS.filter((c) => d.alineacion.categorias.includes(c));
-    const numericas = 1 + categorias.length;
-    const anchoNum = numericas > 5 ? 732 : 806;
+    const numericas = 2 + categorias.length;
+    const anchoNum = numericas > 6 ? 680 : numericas > 5 ? 732 : 806;
     const anchoEje = numericas > 5 ? 1902 : 2056;
     const anchoObjetivo = 8494 - anchoEje - anchoNum * numericas;
     const total = (c: string) => String(h.porCategoria[c] ?? 0);
@@ -332,8 +363,9 @@ export function armarInforme(
         [
           { titulo: "EJES DEL PLAN GALÁPAGOS 2030", ancho: anchoEje },
           { titulo: "OBJETIVO ESTRATÉGICO", ancho: anchoObjetivo },
-          { titulo: `Número de metas establecidas en el ${p.anio}`, ancho: anchoNum, alinear: "center", vertical: true },
+          { titulo: "Número de metas a reportar", ancho: anchoNum, alinear: "center", vertical: true },
           ...categorias.map((c) => ({ titulo: c, ancho: anchoNum, alinear: "center" as const, vertical: true })),
+          { titulo: "Distribución Total", ancho: anchoNum, alinear: "center", vertical: true },
         ],
         ejes.map((e) => {
           const rIdIcono = iconoEje(letraEje(e.eje.nombre));
@@ -343,9 +375,10 @@ export function armarInforme(
             h.objetivos.get(e.eje.id) ?? "",
             String(e.total),
             ...categorias.map((c) => String(e.porCategoria[c] ?? 0)),
+            String(categorias.reduce((s, c) => s + (e.porCategoria[c] ?? 0), 0)),
           ];
         }),
-        ["TOTAL", "", String(h.totalMetasAlineacion), ...categorias.map(total)],
+        ["TOTAL", "", String(h.totalMetasAlineacion), ...categorias.map(total), String(categorias.reduce((s, c) => s + (h.porCategoria[c] ?? 0), 0))],
         { sz: 18, altoEncabezado: 2100 },
       ),
     );
@@ -360,7 +393,7 @@ export function armarInforme(
   cuerpo.push(vacio());
   const avance = textosAvanceFisico(h);
   if (!avance) {
-    cuerpo.push(parrafo(`Durante el ${p.ordinal} trimestre de ${p.anio} no se registraron metas reportadas que permitan calcular el avance institucional.`), vacio());
+    cuerpo.push(parrafo(`Durante el ${p.ordinal} trimestre de ${p.anio} no se registraron metas a reportar con avance físico programado que permitan calcular el avance institucional.`), vacio());
   } else {
     cuerpo.push(parrafo(avance.intro), vacio());
     cuerpo.push(parrafo([{ t: "Avance físico:", b: true }, "  ", ...semaforo(d.avanceFisico.semaforo), pct(d.avanceFisico.valor)]), vacio());
@@ -375,7 +408,7 @@ export function armarInforme(
           { titulo: "INSTITUCIÓN", ancho: 2323 },
           { titulo: "Promedio de % de Avance Físico Acumulado", ancho: 2552, alinear: "center" },
         ],
-        conFisico.map((i) => [i.institucion.sigla, conPunto(i.fisico.semaforo, pct(i.fisico.valor))]),
+        conFisico.map((i) => [i.institucion.sigla, i.coherencia === "no_reporto" ? noReporto(pct(i.fisico.valor)) : conPunto(i.fisico.semaforo, pct(i.fisico.valor))]),
         ["Total", conPunto(d.avanceFisico.semaforo, pct(d.avanceFisico.valor))],
         { sz: 22 },
       ),
@@ -384,17 +417,25 @@ export function armarInforme(
     const presupuesto = textosPresupuesto(h)!;
     cuerpo.push(parrafo([...semaforo(d.presupuesto.total.semaforo), { t: " Ejecución presupuestaria", b: true }]), vacio());
     cuerpo.push(parrafo(presupuesto.cobertura), vacio());
-    cuerpo.push(parrafo("De la información recabada, el desempeño financiero de las instituciones se distribuye de la siguiente manera:"), vacio());
+    cuerpo.push(parrafo(`El desempeño financiero de ${h.cuentan.length === 1 ? "la institución obligada se distribuye" : `las ${h.cuentan.length} instituciones obligadas se distribuye`} de la siguiente manera:`), vacio());
     for (const linea of presupuesto.lineas) {
-      const punto: Trozo[] = linea.clave === "sin_presupuesto" ? [] : semaforo(linea.clave as Pg2030Semaforo);
+      const punto: Trozo[] =
+        linea.clave === "sin_presupuesto" ? []
+        : linea.clave === "no_reporto" ? [{ punto: color(d.leyenda.coherencia.no_reporto.color) }]
+        : semaforo(linea.clave);
       cuerpo.push(parrafo([...punto, " ", ...marcado(linea.texto)]));
     }
     cuerpo.push(vacio(), parrafo(presupuesto.hallazgo), vacio());
     analisis("presupuesto");
     cuerpo.push(
-      parrafo(`La siguiente matriz presenta la ejecución presupuestaria de las metas reportadas durante el ${p.ordinal} trimestre del Ejercicio Fiscal ${p.anio}, detallada por fuente de financiamiento.`),
+      parrafo(
+        `La siguiente matriz presenta la ejecución presupuestaria de las metas a reportar durante el ${p.ordinal} trimestre del Ejercicio Fiscal ${p.anio}, ` +
+          "detallada por fuente de financiamiento; lo que no se reportó se contabiliza con un devengado de cero.",
+      ),
     );
-    const fuentes = d.presupuesto.porFuente.filter((f) => ["Corriente", "Inversión", "Cooperación"].includes(f.fuente) || f.dinero.planificado > 0 || f.dinero.devengado > 0);
+    // The sources with a budget planned at the cutoff, as the Word report's Tabla 4.
+    const conPlan = d.presupuesto.porFuente.filter((f) => f.dinero.planificado > 0);
+    const fuentes = conPlan.length ? conPlan : d.presupuesto.porFuente.filter((f) => ["Corriente", "Inversión", "Cooperación"].includes(f.fuente));
     const t = d.presupuesto.total;
     nuevaTabla(
       "Ejecución presupuestaria de la gestión pública por fuente de financiamiento",

@@ -1,4 +1,4 @@
-import type { Pg2030Semaforo } from "@pma/types";
+import type { Pg2030CatalogoResumen, Pg2030Semaforo } from "@pma/types";
 import { CONTRIBUCIONES } from "../ia/interpretar.js";
 import {
   ETIQUETA_SEMAFORO,
@@ -194,6 +194,32 @@ function pedidoInterpretacion(
 }
 
 // ---------------------------------------------------------------------------
+// 2) The plan in the antecedents
+
+/**
+ * The antecedents' summary of the plan, counted from the catalog (decision D4)
+ * rather than copied from the template, whose figures are the T1 report's: a
+ * corrected milestone or reference budget must reach the next report.
+ */
+export function textoResumenPlan(r: Pg2030CatalogoResumen): string {
+  const conMonto = r.presupuesto.proyectosConMonto;
+  const sinMonto = r.proyectos - conMonto;
+  const plan =
+    `Este instrumento comprende un total de ${cuantas(r.ejes, "eje estratégico", "ejes estratégicos")}, ` +
+    `${cuantas(r.objetivos, "objetivo estratégico", "objetivos estratégicos")}, ${cuantas(r.politicas, "política", "políticas")}, ` +
+    `que engloban ${cuantas(r.metas, "meta", "metas")}, ${cuantas(r.hitos2030, "hito al 2030", "hitos al 2030")}, ` +
+    `y ${cuantas(r.proyectos, "proyecto/acción", "proyectos/acciones")}.`;
+  const sinCosto = "lo que imposibilita cuantificar el costo total estimado de ejecución del Plan Galápagos 2030.";
+  if (conMonto === 0) return `${plan} Ninguno cuenta con un presupuesto referencial, ${sinCosto}`;
+  if (sinMonto === 0) return `${plan} Su presupuesto referencial asciende a ${usd(r.presupuesto.total)}.`;
+  return (
+    `${plan} De los ${r.proyectos} proyectos/acciones establecidas, solo ${conMonto} ${conMonto === 1 ? "cuenta" : "cuentan"} ` +
+    `con un presupuesto referencial que asciende a ${usd(r.presupuesto.total)}. ` +
+    `${sinMonto === 1 ? "El proyecto/acción restante carece" : `Los ${sinMonto} proyectos/acciones restantes carecen`} de valoración, ${sinCosto}`
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 2 b) Reporting compliance in the antecedents
 
 export function lineasCumplimiento(h: Hechos): string[] {
@@ -268,6 +294,24 @@ export function pedidoObservaciones(nota: string): PedidoIa {
 // ---------------------------------------------------------------------------
 // 6 b) Reporting compliance (new section)
 
+/**
+ * The zeros the averages carry, in words (user's request of 2026-12-04): how
+ * many goals count with 0 % for lack of information, and why. Null when none.
+ */
+export function textoSinInformacion(s: { total: number; vacias: number; noReportadas: number }): string | null {
+  if (s.total === 0) return null;
+  const cabeza =
+    s.total === 1
+      ? `Para el cálculo de los avances se contabiliza con ${pct(0)} 1 meta sin información`
+      : `Para el cálculo de los avances se contabilizan con ${pct(0)} las ${s.total} metas sin información`;
+  const vacias = (n: number) => (n === 1 ? "se reportó vacía o con cero" : "se reportaron vacías o con cero");
+  const noReportadas = (n: number) => (n === 1 ? "no fue reportada" : "no fueron reportadas");
+  if (s.vacias > 0 && s.noReportadas > 0) {
+    return `${cabeza}: ${s.vacias} ${vacias(s.vacias)} y ${s.noReportadas} ${noReportadas(s.noReportadas)}.`;
+  }
+  return `${cabeza}, que ${s.vacias > 0 ? vacias(s.total) : noReportadas(s.total)}.`;
+}
+
 export function textoCumplimiento(h: Hechos): string {
   const p = h.periodo;
   const c = h.d.cumplimiento;
@@ -275,10 +319,12 @@ export function textoCumplimiento(h: Hechos): string {
   const partes = [`${c.cumplio} ${c.cumplio === 1 ? "cumplió" : "cumplieron"} con la entrega completa`];
   if (c.parcial) partes.push(`${c.parcial} la ${c.parcial === 1 ? "realizó" : "realizaron"} de forma parcial`);
   if (c.noCumplio) partes.push(`${c.noCumplio} no ${c.noCumplio === 1 ? "remitió" : "remitieron"} la información`);
+  const ceros = textoSinInformacion(c.sinInformacion);
   return (
     `Durante el ${p.ordinal} trimestre de ${p.anio}, de un total de ${cuantas(c.obligadas, "institución obligada", "instituciones obligadas")} a reportar ` +
     `${cuantas(c.aReportar, "meta", "metas")}, ${enumerar(partes)}. En conjunto, se reportaron ${c.reportadas} de las ${c.aReportar} metas ` +
-    `(${pct(c.aReportar ? c.reportadas / c.aReportar : null)}).`
+    `(${pct(c.aReportar ? c.reportadas / c.aReportar : null)}).` +
+    (ceros ? ` ${ceros}` : "")
   );
 }
 
@@ -307,17 +353,20 @@ function ejesPrincipales(h: Hechos): string[] {
 
 export function textosAlineacion(h: Hechos): { intro: string; hallazgo: string } {
   const total = h.totalMetasAlineacion;
+  const p = h.periodo;
+  // Over the goals to report in the period, as the quarterly Word report (user's decision of 2026-12-07).
   const intro =
-    `A continuación, se detalla el nivel de alineación de la planificación del ${h.periodo.anio} respecto al Plan Galápagos 2030. ` +
-    `Se consolidan las **${total}** metas planteadas por las instituciones, categorizando su contribución en los distintos ejes estratégicos.`;
+    `A continuación, se detalla el nivel de alineación de la planificación correspondiente al ${p.ordinal} trimestre (${p.rango.toLowerCase()} de ${p.anio}) respecto al Plan Galápagos 2030. ` +
+    `Se consolidan las **${total}** metas que las instituciones debían reportar en el período, categorizando su contribución en los distintos ejes estratégicos.`;
   const ejes = ejesPrincipales(h);
   const n = (c: string) => h.porCategoria[c] ?? 0;
+  const metas = (k: number) => (k === 0 ? "ninguna meta" : cuantas(k, "meta", "metas"));
   const pendientes = n("Pendiente de clasificación");
   const hallazgo =
     (ejes.length ? `Los datos evidencian una mayor concentración de metas en ${ejes.length > 1 ? "los ejes de" : "el eje de"} ${enumerar(ejes)}. ` : "") +
-    `Tras aplicar la metodología de categorización del impacto, se determinó la contribución directa de ${cuantas(n("Contribución directa"), "meta", "metas")}, ` +
-    `la contribución complementaria de ${cuantas(n("Contribución complementaria"), "meta", "metas")}, la alineación relativa de ${cuantas(n("Alineación relativa"), "meta", "metas")} ` +
-    `y ${cuantas(n("Sin alineación"), "meta", "metas")} sin alineación` +
+    `Tras aplicar la metodología de categorización del impacto, se determinó la contribución directa de ${metas(n("Contribución directa"))}, ` +
+    `la contribución complementaria de ${metas(n("Contribución complementaria"))}, la alineación relativa de ${metas(n("Alineación relativa"))} ` +
+    `y ${metas(n("Sin alineación"))} sin alineación` +
     (pendientes ? `; ${cuantas(pendientes, "meta se encuentra pendiente", "metas se encuentran pendientes")} de clasificación.` : ".");
   return { intro, hallazgo };
 }
@@ -349,13 +398,25 @@ export function pedidoAlineacion(h: Hechos, hallazgo: string): PedidoIa {
 const conValor = (insts: Hechos["cuentan"], valor: (i: Hechos["cuentan"][number]) => number | null) =>
   insts.map((i) => `${i.institucion.sigla} (${pct(valor(i))})`).join(", ");
 
+/** Institutions that reported nothing and have a physical figure: always 0 %, since they saved nothing (§9.6). */
+const noReportaronConFisico = (h: Hechos) => h.noReportaron.filter((i) => i.fisico.valor !== null);
+
 export function textosAvanceFisico(h: Hechos): { intro: string; hallazgo: string } | null {
   const a = h.d.avanceFisico;
   if (!h.cuentan.length || a.valor === null || !a.semaforo) return null;
   const p = h.periodo;
+  // Every goal to report counts since 2026-12-04, reported or not (the Word report's sentence).
+  const c = h.d.cumplimiento;
+  const reportaron = h.cuentan.filter((i) => i.reportadas > 0).length;
+  const partes = [
+    `${cuantas(c.reportadas, "meta reportada", "metas reportadas")}${c.reportadas ? ` por ${cuantas(reportaron, "institución", "instituciones")}` : ""}`,
+    ...(c.sinInformacion.total
+      ? [`${cuantas(c.sinInformacion.total, "meta sin información, que se contabiliza", "metas sin información, que se contabilizan")} con ${pct(0)}`]
+      : []),
+  ];
   const intro =
-    `Durante el ${p.ordinal} trimestre de ${p.anio} (${p.rango.toLowerCase()}), se registraron un total de ${cuantas(h.metasQueCuentan, "meta reportada", "metas reportadas")} ` +
-    `por ${cuantas(h.cuentan.length, "institución", "instituciones")}.`;
+    `Durante el ${p.ordinal} trimestre de ${p.anio} (${p.rango.toLowerCase()}), se ${h.metasQueCuentan === 1 ? "evaluó la meta que debía" : `evaluaron las ${h.metasQueCuentan} metas que debían`} ` +
+    `reportar ${cuantas(h.cuentan.length, "institución", "instituciones")}: ${enumerar(partes)}.`;
   const grupos: string[] = [];
   const f = h.fisicoPor;
   const valor = (i: Hechos["cuentan"][number]) => i.fisico.valor;
@@ -364,6 +425,8 @@ export function textosAvanceFisico(h: Hechos): { intro: string; hallazgo: string
   if (f.amarillo.length) grupos.push(`${verbo(f.amarillo.length, "presentó", "presentaron")} un avance cercano al esperado ${conValor(f.amarillo, valor)}`);
   if (f.rojo.length) grupos.push(`${verbo(f.rojo.length, "presentó", "presentaron")} un avance menor al esperado ${conValor(f.rojo, valor)}`);
   if (f.sin_avance.length) grupos.push(`no ${verbo(f.sin_avance.length, "registró", "registraron")} avance ${f.sin_avance.map((i) => i.institucion.sigla).join(", ")}`);
+  const noReportaron = noReportaronConFisico(h);
+  if (noReportaron.length) grupos.push(`no ${verbo(noReportaron.length, "reportó", "reportaron")} ${conValor(noReportaron, valor)}`);
   const hallazgo =
     `El avance físico institucional promedio alcanzó un **${pct(a.valor)}**, lo que corresponde a un ${ETIQUETA_SEMAFORO[a.semaforo]} para este período. ` +
     `En el análisis por institución, ${grupos.join("; ")}.`;
@@ -386,17 +449,18 @@ export function pedidoAvanceFisico(h: Hechos, hallazgo: string): PedidoIa {
   return pedidoInterpretacion(h, "avanceFisico", "Avance físico", "el avance físico de las metas institucionales", [hallazgo], valoracionDe(s), RESPALDO_FISICO[s ?? "sin_avance"]);
 }
 
-const LINEA_PRESUPUESTO: Record<Pg2030Semaforo | "sin_presupuesto", [string, string]> = {
+const LINEA_PRESUPUESTO: Record<Pg2030Semaforo | "sin_presupuesto" | "no_reporto", [string, string]> = {
   verde: ["alcanzó el avance esperado", "alcanzaron el avance esperado"],
   amarillo: ["presentó un avance cercano al esperado", "presentaron un avance cercano al esperado"],
   rojo: ["presentó un cumplimiento menor a lo planificado", "presentaron un cumplimiento menor a lo planificado"],
   sin_avance: ["no registró ejecución presupuestaria", "no registraron ejecución presupuestaria"],
   sin_presupuesto: ["sin presupuesto definido", "sin presupuesto definido"],
+  no_reporto: ["no reportó información", "no reportaron información"],
 };
 
 export function textosPresupuesto(h: Hechos): {
   cobertura: string;
-  lineas: Array<{ clave: Pg2030Semaforo | "sin_presupuesto"; texto: string }>;
+  lineas: Array<{ clave: Pg2030Semaforo | "sin_presupuesto" | "no_reporto"; texto: string }>;
   hallazgo: string;
 } | null {
   const pr = h.d.presupuesto;
@@ -407,9 +471,11 @@ export function textosPresupuesto(h: Hechos): {
     `${pr.metasAReportarConPresupuesto} ${pr.metasAReportarConPresupuesto === 1 ? "contaba" : "contaban"} con presupuesto planificado al corte y se obtuvo el reporte de ` +
     `${pr.metasConPresupuestoReportadas} de ellas.`;
   if (pr.presupuestoSinReporte.planificado > 0) {
+    // Since 2026-12-04 they are in the total, with what they did not report at zero.
+    const n = pr.metasAReportarConPresupuesto - pr.metasConPresupuestoReportadas;
     cobertura +=
-      ` Las metas con presupuesto que no reportaron suman ${usd(pr.presupuestoSinReporte.planificado)}, equivalente al ${pct(pr.presupuestoSinReporte.proporcion)} de lo planificado al corte, ` +
-      "lo que genera un vacío de información que limita la evaluación integral del cumplimiento institucional para el período.";
+      ` ${n === 1 ? "La meta con presupuesto que no reportó suma" : `Las ${n} metas con presupuesto que no reportaron suman`} ${usd(pr.presupuestoSinReporte.planificado)}, ` +
+      `el ${pct(pr.presupuestoSinReporte.proporcion)} del presupuesto planificado al corte, y ${n === 1 ? "se contabiliza" : "se contabilizan"} con un devengado de ${usd(0)}.`;
   }
   const total = h.cuentan.length;
   const lineas = (Object.keys(LINEA_PRESUPUESTO) as Array<keyof typeof LINEA_PRESUPUESTO>)
@@ -431,7 +497,7 @@ export function textosPresupuesto(h: Hechos): {
     const fuentes = pr.porFuente.filter((f) => f.dinero.planificado > 0);
     if (fuentes.length > 1) hallazgo += ` Por fuente de financiamiento, la ejecución fue de ${enumerar(fuentes.map((f) => `${pct(f.dinero.avance)} en ${f.fuente}`))}.`;
   } else {
-    hallazgo = "Las metas reportadas en este corte no registran presupuesto planificado, por lo que no es posible calcular su avance presupuestario.";
+    hallazgo = "Las metas a reportar en este corte no registran presupuesto planificado, por lo que no es posible calcular su avance presupuestario.";
   }
   return { cobertura, lineas, hallazgo };
 }
@@ -471,6 +537,11 @@ export function textoCoherencia(h: Hechos): string | null {
   if (c.no_aplica.length) {
     partes.push(`${cuantas(c.no_aplica.length, "institución no registra", "instituciones no registran")} avance físico ni presupuesto planificado (${siglasDe(c.no_aplica).join(", ")})`);
   }
+  if (c.no_reporto.length) {
+    partes.push(
+      `${cuantas(c.no_reporto.length, "institución no reportó", "instituciones no reportaron")} sus metas, por lo que no se evalúa su coherencia (${siglasDe(c.no_reporto).join(", ")})`,
+    );
+  }
   const d = h.d;
   return (
     `A nivel global, la gestión presenta un avance físico promedio del ${pct(d.avanceFisico.valor)} frente a un avance presupuestario consolidado del ${pct(d.presupuesto.total.avance)}. ` +
@@ -486,6 +557,9 @@ export function pedidoCoherencia(h: Hechos, hallazgo: string): PedidoIa {
   }
   if (c.sin_financiamiento.length) {
     partes.push("Asimismo, los avances físicos sin ejecución presupuestaria evidencian acciones operativas sin cuantificación de recursos, lo que limita la medición de la inversión pública destinada al Plan.");
+  }
+  if (c.no_reporto.length) {
+    partes.push("La falta de reporte de algunas instituciones impide valorar la correspondencia entre su gestión física y financiera, y reduce los promedios del período.");
   }
   const valoracion: Valoracion = partes.length ? "desfavorable" : "favorable";
   if (!partes.length) partes.push("La correspondencia entre el avance físico y el presupuestario refleja una gestión articulada entre la ejecución de las metas y el uso de los recursos.");
@@ -525,7 +599,8 @@ export function conclusiones(h: Hechos): Conclusion[] {
       respaldo:
         c.cumplio === c.obligadas
           ? "Esto refleja el compromiso institucional con el seguimiento del Plan Galápagos 2030."
-          : "La falta de reporte de algunas instituciones limita la evaluación integral del cumplimiento del Plan Galápagos 2030.",
+          // Since 2026-12-04 what was not reported counts at 0 %: it also lowers the averages.
+          : "La falta de reporte de algunas instituciones reduce los avances promedio del período, porque lo no reportado se contabiliza sin avance, y limita la evaluación integral del cumplimiento del Plan Galápagos 2030.",
     });
   }
 
@@ -552,6 +627,10 @@ export function conclusiones(h: Hechos): Conclusion[] {
     if (rezagadas.length) {
       hallazgo += ` ${rezagadas.length === 1 ? "Requiere" : "Requieren"} atención por su avance menor al esperado ${conValor(rezagadas, (i) => i.fisico.valor)}.`;
     }
+    const noReportaron = noReportaronConFisico(h);
+    if (noReportaron.length) {
+      hallazgo += ` ${noReportaron.length === 1 ? "No reportó" : "No reportaron"} ${conValor(noReportaron, (i) => i.fisico.valor)}.`;
+    }
     out.push({ hallazgo, valoracion: valoracionDe(a.semaforo), tema: /f[ií]sic|metas|actividades|ejecuci/i, respaldo: RESPALDO_FISICO[a.semaforo] });
   }
 
@@ -576,7 +655,8 @@ export function conclusiones(h: Hechos): Conclusion[] {
   if (h.cuentan.length && (brecha.length || sinFin.length)) {
     const partes: string[] = [];
     if (brecha.length) {
-      partes.push(`${brecha.length} de ${cuantas(h.cuentan.length, "institución analizada", "instituciones analizadas")} ${brecha.length === 1 ? "presenta" : "presentan"} «Incoherencia: brecha» superior a 5 puntos entre sus avances físico y financiero (${siglasDe(brecha).join(", ")})`);
+      // Every obligated institution is analysed since 2026-12-04.
+      partes.push(`${brecha.length} de ${cuantas(h.cuentan.length, "institución obligada", "instituciones obligadas")} ${brecha.length === 1 ? "presenta" : "presentan"} «Incoherencia: brecha» superior a 5 puntos entre sus avances físico y financiero (${siglasDe(brecha).join(", ")})`);
     }
     if (sinFin.length) {
       partes.push(`${cuantas(sinFin.length, "institución reporta", "instituciones reportan")} avances físicos sin ejecución financiera (${siglasDe(sinFin).join(", ")})`);

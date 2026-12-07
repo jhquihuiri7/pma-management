@@ -768,7 +768,8 @@ export interface Pg2030BitacoraEntrada {
 // PG2030 phase 5: dashboard (plan §9, §10). Fractions run 0–1.
 
 export type Pg2030Semaforo = "verde" | "amarillo" | "rojo" | "sin_avance";
-export type Pg2030Coherencia = "coherente" | "sin_financiamiento" | "incoherencia_brecha" | "no_aplica";
+/** `no_reporto`: an obligated institution that reported none of its goals (counted at 0 %, neither coherent nor not). */
+export type Pg2030Coherencia = "coherente" | "sin_financiamiento" | "incoherencia_brecha" | "no_aplica" | "no_reporto";
 export type Pg2030EstadoReporte = "cumplio" | "parcial" | "no_cumplio" | "no_obligada";
 
 /** Labels and colors defined once, in the API (plan §12), and sent with the data. */
@@ -803,9 +804,24 @@ export interface Pg2030DashboardMeta {
   ejeCodigo: string;
   fuenteFinanciamiento: string | null;
   aReportar: boolean;
+  /**
+   * To report, every required month of the quarter saved and something to
+   * show from January to the cutoff: physical execution, accrual or a
+   * milestone written (the rule of the quarterly Word report).
+   */
   reportada: boolean;
-  /** Counts in charts 4–8: a goal to report that was reported. */
+  /**
+   * Counts in charts 4–8: every goal to report at the cutoff, reported or not
+   * (since 2026-12-04).
+   */
   cuenta: boolean;
+  /**
+   * A goal to report that was not reported: it counts with 0 % (physical and
+   * accrual), whatever it saved.
+   */
+  sinInformacion: boolean;
+  /** Among `sinInformacion`: every required month saved, but empty or with zeros. */
+  vacia: boolean;
   fisico: { planificado: number; ejecutado: number; avance: number | null; semaforo: Pg2030Semaforo | null; estado: "calculable" | "sin_programacion" | "ejecutado_sin_programacion" };
   presupuesto: { planificado: number; devengado: number; computable: number; avance: number | null; semaforo: Pg2030Semaforo | null; estado: "calculable" | "no_aplica" | "devengado_sin_programacion" };
   clasificacion: Pg2030Clasificacion;
@@ -820,7 +836,7 @@ export interface Pg2030DashboardInstitucion {
   fisico: Pg2030Avance;
   presupuesto: Pg2030Avance & { sinPresupuesto: boolean };
   coherencia: Pg2030Coherencia;
-  /** Whether it appears in charts 5 and 7 (it has goals that count). */
+  /** Whether it appears in charts 5 and 7: it is obligated (has goals to report at the cutoff). */
   cuenta: boolean;
   metas: Pg2030DashboardMeta[];
 }
@@ -855,6 +871,13 @@ export interface Pg2030Dashboard {
     noCumplio: number;
     aReportar: number;
     reportadas: number;
+    /**
+     * Goals to report that were not reported, counted with 0 % (always
+     * `aReportar − reportadas`): `vacias` saved every month of the quarter
+     * empty or with zeros, `noReportadas` did not. A goal reported with zeros
+     * but with milestones written is reported.
+     */
+    sinInformacion: { total: number; vacias: number; noReportadas: number };
   };
   alineacion: {
     categorias: string[];
@@ -867,7 +890,8 @@ export interface Pg2030Dashboard {
     metasAReportarConPresupuesto: number;
     metasConPresupuestoReportadas: number;
     presupuestoSinReporte: { planificado: number; proporcion: number | null };
-    institucionesPorSemaforo: Record<Pg2030Semaforo | "sin_presupuesto", number>;
+    /** Obligated institutions by budget traffic light; those that reported nothing go to `no_reporto`. */
+    institucionesPorSemaforo: Record<Pg2030Semaforo | "sin_presupuesto" | "no_reporto", number>;
   };
   coherenciaConteo: Record<Pg2030Coherencia, number>;
   inversion: Array<{ tipo: string; total: Pg2030Dinero; porFuente: Array<{ fuente: string; dinero: Pg2030Dinero }> }>;

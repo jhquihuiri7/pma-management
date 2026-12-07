@@ -50,7 +50,9 @@ import { reaperturasHasta, toAnio, toAnioCortes } from "./shared.js";
 import type { Clock } from "./aniosModule.js";
 
 const PENDIENTE = "Pendiente de clasificación";
-const FUENTES = ["Corriente", "Inversión", "Cooperación"];
+/** In the quarterly report's order: alphabetical, a goal without a funding source last. */
+const FUENTES = ["Cooperación", "Corriente", "Inversión"];
+export const SIN_FUENTE = "Sin fuente definida";
 
 /**
  * Labels and colors live here, in the API (plan §12). Status colors carry the
@@ -69,6 +71,8 @@ export const LEYENDA: Pg2030Leyenda = {
     sin_financiamiento: { label: "Sin financiamiento", color: "#ec835a" },
     incoherencia_brecha: { label: "Incoherencia: brecha", color: "#d03b3b" },
     no_aplica: { label: "No aplica", color: "#8a8985" },
+    // A darker neutral than "No aplica": a failure to report, not a measured state. Always with its label.
+    no_reporto: { label: "No reportó", color: "#4f4e4b" },
   },
   contribucion: [
     { key: "Contribución directa", label: "Contribución directa", color: "#2a78d6" },
@@ -107,7 +111,10 @@ function vacio(resumenPlan: Pg2030Dashboard["resumenPlan"], ejes: Pg2030Dashboar
     resumenPlan,
     ejes,
     planificacion: { convocadas: 0, conMetas: 0, sinAcciones: 0, sinRespuesta: 0, institucionesSinRespuesta: [], metas: 0, metasConPresupuesto: 0 },
-    cumplimiento: { obligadas: 0, cumplio: 0, parcial: 0, noCumplio: 0, aReportar: 0, reportadas: 0 },
+    cumplimiento: {
+      obligadas: 0, cumplio: 0, parcial: 0, noCumplio: 0, aReportar: 0, reportadas: 0,
+      sinInformacion: { total: 0, vacias: 0, noReportadas: 0 },
+    },
     alineacion: { categorias: [], porEje: [] },
     avanceFisico: { valor: null, semaforo: null },
     presupuesto: {
@@ -116,9 +123,9 @@ function vacio(resumenPlan: Pg2030Dashboard["resumenPlan"], ejes: Pg2030Dashboar
       metasAReportarConPresupuesto: 0,
       metasConPresupuestoReportadas: 0,
       presupuestoSinReporte: { planificado: 0, proporcion: null },
-      institucionesPorSemaforo: { verde: 0, amarillo: 0, rojo: 0, sin_avance: 0, sin_presupuesto: 0 },
+      institucionesPorSemaforo: { verde: 0, amarillo: 0, rojo: 0, sin_avance: 0, sin_presupuesto: 0, no_reporto: 0 },
     },
-    coherenciaConteo: { coherente: 0, sin_financiamiento: 0, incoherencia_brecha: 0, no_aplica: 0 },
+    coherenciaConteo: { coherente: 0, sin_financiamiento: 0, incoherencia_brecha: 0, no_aplica: 0, no_reporto: 0 },
     inversion: [],
     instituciones: [],
   };
@@ -253,7 +260,10 @@ export async function getDashboard(
   };
   if (!habilitado) return result;
 
-  // Every goal at the cutoff.
+  // Every goal at the cutoff. Since 2026-12-04 (replacing D2) every goal to
+  // report counts, reported or not: the analysis is measured against all that
+  // had to be done, and a goal that was not reported (or came empty) counts
+  // with 0, as in the quarterly Word report.
   type Calc = { row: (typeof enEje)[number]; calc: MetaAlCorte; vista: Pg2030DashboardMeta };
   const calcs: Calc[] = enEje.map((row) => {
     const meses = (mesesPorMeta.get(row.meta.id) ?? []).map((m) => ({
@@ -262,11 +272,11 @@ export async function getDashboard(
       presupuestoPlanificado: Number(m.presupuestoPlanificado),
       fisicoEjecutado: m.fisicoEjecutado === null ? null : Number(m.fisicoEjecutado),
       presupuestoDevengado: m.presupuestoDevengado === null ? null : Number(m.presupuestoDevengado),
+      hitosAlcanzados: m.hitosAlcanzados,
       reportado: m.reportadoAt !== null,
     }));
     const calc = metaAlCorte(meses, hasta, exigidos);
-    const tieneReporte = meses.some((m) => m.reportado);
-    const cuenta = calc.aReportar && (calc.reportada || (anticipado && tieneReporte));
+    const cuenta = calc.aReportar;
     return {
       row,
       calc,
@@ -280,16 +290,21 @@ export async function getDashboard(
         aReportar: calc.aReportar,
         reportada: calc.reportada,
         cuenta,
+        sinInformacion: calc.sinInformacion,
+        vacia: calc.vacia,
         fisico: { ...calc.fisico, semaforo: calc.fisico.avance === null ? null : semaforo(calc.fisico.avance) },
         presupuesto: { ...calc.presupuesto, semaforo: calc.presupuesto.avance === null ? null : semaforo(calc.presupuesto.avance) },
         clasificacion: clasificacionAlCorte(solicitudes.get(row.meta.id), limiteClasificacion.get(row.meta.institucionId) ?? null),
       },
     };
   });
+  // The same goals since the rule of 2026-12-04: kept apart to read as "what
+  // the charts use" (cuentan) and "what had to be reported" (aReportar).
   const cuentan = calcs.filter((c) => c.vista.cuenta);
   const aReportar = calcs.filter((c) => c.calc.aReportar);
 
-  // Per institution: charts 3, 5 and 7, and the detail.
+  // Per institution: charts 3, 5 and 7, and the detail. Every obligated
+  // institution is averaged; one that reported nothing is "No reportó".
   const porInstitucion: Pg2030DashboardInstitucion[] = instituciones
     .map((inst) => {
       const suyas = calcs.filter((c) => c.row.meta.institucionId === inst.id);
@@ -326,20 +341,25 @@ export async function getDashboard(
     noCumplio: porInstitucion.filter((i) => i.estadoReporte === "no_cumplio").length,
     aReportar: aReportar.length,
     reportadas: aReportar.filter((c) => c.calc.reportada).length,
+    sinInformacion: {
+      total: aReportar.filter((c) => c.calc.sinInformacion).length,
+      vacias: aReportar.filter((c) => c.calc.vacia).length,
+      noReportadas: aReportar.filter((c) => c.calc.sinInformacion && !c.calc.vacia).length,
+    },
   };
 
-  // Chart 4 — alignment by axis, counting every planned goal. Classification
-  // is produced during planning, so it must remain visible even when the goal
-  // has not yet been reported in the selected cutoff.
+  // Chart 4 — alignment by axis over the goals to report at the cutoff, as the
+  // quarterly report's Tabla 2 (user's decision of 2026-12-07: the module
+  // follows the Word). The classification itself is made during planning.
   const contribucionDe = (c: Calc) => c.vista.clasificacion.contribucion ?? PENDIENTE;
-  const hayPendientes = calcs.some((c) => contribucionDe(c) === PENDIENTE);
+  const hayPendientes = aReportar.some((c) => contribucionDe(c) === PENDIENTE);
   const categorias = [...CONTRIBUCIONES, ...(hayPendientes ? [PENDIENTE] : [])];
   result.alineacion = {
     categorias,
     porEje: ejesCatalogo
       .filter((e) => !filtros.ejeId || e.id === filtros.ejeId)
       .map((eje) => {
-        const delEje = calcs.filter((c) => c.row.ejeId === eje.id);
+        const delEje = aReportar.filter((c) => c.row.ejeId === eje.id);
         return {
           eje,
           total: delEje.length,
@@ -348,29 +368,35 @@ export async function getDashboard(
       }),
   };
 
-  // Chart 5 — physical progress: simple average of the institutional averages.
+  // Chart 5 — physical progress: simple average of the institutional averages,
+  // every obligated institution included (one that reported nothing at 0 %).
   const fisicos = porInstitucion.flatMap((i) => (i.cuenta && i.fisico.valor !== null ? [i.fisico.valor] : []));
   const avg = promedio(fisicos);
   result.avanceFisico = { valor: avg, semaforo: avg === null ? null : semaforo(avg) };
 
-  // Chart 6 — budget by funding source, in dollars.
+  // Chart 6 — budget by funding source, in dollars, over every goal to report:
+  // an unreported goal adds its plan and no accrual. The unreported plan stays
+  // shown apart as information ("presupuesto sin reporte").
   const conPresupuestoAReportar = aReportar.filter((c) => c.calc.presupuesto.planificado > 0);
   const sinReporte = conPresupuestoAReportar.filter((c) => !c.calc.reportada);
   const planificadoAReportar = conPresupuestoAReportar.reduce((s, c) => s + c.calc.presupuesto.planificado, 0);
   const planificadoSinReporte = sinReporte.reduce((s, c) => s + c.calc.presupuesto.planificado, 0);
-  const institucionesPorSemaforo: Record<Pg2030Semaforo | "sin_presupuesto", number> = {
-    verde: 0, amarillo: 0, rojo: 0, sin_avance: 0, sin_presupuesto: 0,
+  const institucionesPorSemaforo: Record<Pg2030Semaforo | "sin_presupuesto" | "no_reporto", number> = {
+    verde: 0, amarillo: 0, rojo: 0, sin_avance: 0, sin_presupuesto: 0, no_reporto: 0,
   };
   for (const i of porInstitucion.filter((x) => x.cuenta)) {
-    if (i.presupuesto.sinPresupuesto || !i.presupuesto.semaforo) institucionesPorSemaforo.sin_presupuesto += 1;
+    if (i.coherencia === "no_reporto") institucionesPorSemaforo.no_reporto += 1;
+    else if (i.presupuesto.sinPresupuesto || !i.presupuesto.semaforo) institucionesPorSemaforo.sin_presupuesto += 1;
     else institucionesPorSemaforo[i.presupuesto.semaforo] += 1;
   }
-  const fuentes = [...FUENTES, ...new Set(cuentan.map((c) => c.row.meta.fuenteFinanciamiento ?? "Sin fuente").filter((f) => !FUENTES.includes(f)))];
+  const fuenteDe = (c: Calc) => c.row.meta.fuenteFinanciamiento ?? SIN_FUENTE;
+  const otras = [...new Set(cuentan.map(fuenteDe).filter((f) => !FUENTES.includes(f) && f !== SIN_FUENTE))].sort((a, b) => a.localeCompare(b, "es"));
+  const fuentes = [...FUENTES, ...otras, ...(cuentan.some((c) => fuenteDe(c) === SIN_FUENTE) ? [SIN_FUENTE] : [])];
   result.presupuesto = {
     total: dinero(cuentan.map((c) => c.calc)),
     porFuente: fuentes.map((fuente) => ({
       fuente,
-      dinero: dinero(cuentan.filter((c) => (c.row.meta.fuenteFinanciamiento ?? "Sin fuente") === fuente).map((c) => c.calc)),
+      dinero: dinero(cuentan.filter((c) => fuenteDe(c) === fuente).map((c) => c.calc)),
     })),
     metasAReportarConPresupuesto: conPresupuestoAReportar.length,
     metasConPresupuestoReportadas: conPresupuestoAReportar.length - sinReporte.length,
@@ -381,8 +407,10 @@ export async function getDashboard(
     institucionesPorSemaforo,
   };
 
-  // Chart 7 — coherence counts over the institutions that appear in it.
-  const coherenciaConteo: Record<Pg2030Coherencia, number> = { coherente: 0, sin_financiamiento: 0, incoherencia_brecha: 0, no_aplica: 0 };
+  // Chart 7 — coherence counts over the institutions that appear in it (every obligated one).
+  const coherenciaConteo: Record<Pg2030Coherencia, number> = {
+    coherente: 0, sin_financiamiento: 0, incoherencia_brecha: 0, no_aplica: 0, no_reporto: 0,
+  };
   for (const i of porInstitucion.filter((x) => x.cuenta)) coherenciaConteo[i.coherencia] += 1;
   result.coherenciaConteo = coherenciaConteo;
 
@@ -397,7 +425,7 @@ export async function getDashboard(
         total: dinero(delTipo.map((c) => c.calc)),
         porFuente: fuentes.map((fuente) => ({
           fuente,
-          dinero: dinero(delTipo.filter((c) => (c.row.meta.fuenteFinanciamiento ?? "Sin fuente") === fuente).map((c) => c.calc)),
+          dinero: dinero(delTipo.filter((c) => fuenteDe(c) === fuente).map((c) => c.calc)),
         })),
       };
     })

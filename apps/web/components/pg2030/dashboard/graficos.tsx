@@ -31,7 +31,11 @@ function usdCorto(v: number): string {
 }
 const pctTick = (v: number) => `${v}\u00a0%`;
 
-/** Chart 5: one thin bar per institution, colored by its traffic light, with the average line. */
+/**
+ * Chart 5: one thin bar per institution, colored by its traffic light, with the
+ * average line. An institution that reported nothing (`noReporto`) counts at
+ * its 0 % and says "No reportó" beside it, never as color alone.
+ */
 export function AvanceFisicoChart({
   filas,
   promedio,
@@ -39,18 +43,26 @@ export function AvanceFisicoChart({
   onSelect,
   estatico = false,
 }: {
-  filas: Array<{ id: string; sigla: string; valor: number; semaforo: Pg2030Semaforo }>;
+  filas: Array<{ id: string; sigla: string; valor: number; semaforo: Pg2030Semaforo; noReporto?: boolean }>;
   promedio: number | null;
   leyenda: Pg2030Leyenda;
   onSelect: (id: string) => void;
   /** No animation: the Word report captures the chart as soon as it is drawn. */
   estatico?: boolean;
 }) {
-  const data = filas.map((f) => ({ ...f, pct: f.valor * 100 }));
+  const noReporto = leyenda.coherencia.no_reporto;
+  const data = filas.map((f) => ({
+    ...f,
+    pct: f.valor * 100,
+    etiqueta: f.noReporto ? `${formatPct(f.valor)} · ${noReporto.label}` : formatPct(f.valor),
+    estado: f.noReporto ? noReporto : leyenda.semaforo[f.semaforo],
+  }));
   const height = Math.max(160, data.length * 34 + 60);
+  const items = Object.values(leyenda.semaforo).map((s) => ({ label: s.label, color: s.color }));
+  if (data.some((f) => f.noReporto)) items.push({ label: noReporto.label, color: noReporto.color });
   return (
     <div className="space-y-2">
-      <Leyenda items={Object.values(leyenda.semaforo).map((s) => ({ label: s.label, color: s.color }))} />
+      <Leyenda items={items} />
       <div style={{ height }}>
         <ResponsiveContainer width="100%" height="100%">
           <BarChart data={data} layout="vertical" margin={{ top: 18, right: 72, left: 8, bottom: 8 }}>
@@ -60,12 +72,12 @@ export function AvanceFisicoChart({
             <Tooltip
               {...tooltipStyle}
               cursor={{ fill: "#f1f5f9" }}
-              formatter={(_v, _n, item) => [formatPct(item.payload.valor), leyenda.semaforo[item.payload.semaforo as Pg2030Semaforo].label]}
+              formatter={(_v, _n, item) => [formatPct(item.payload.valor), (item.payload as (typeof data)[number]).estado.label]}
             />
             <Bar dataKey="pct" barSize={18} radius={[0, 4, 4, 0]} onClick={(d) => onSelect((d as unknown as { id: string }).id)} cursor="pointer"
               isAnimationActive={!estatico}>
-              {data.map((d) => <Cell key={d.id} fill={leyenda.semaforo[d.semaforo].color} />)}
-              <LabelList dataKey="valor" position="right" formatter={(v) => formatPct(Number(v))} style={{ fill: INK.primary, fontSize: 11 }} />
+              {data.map((d) => <Cell key={d.id} fill={d.estado.color} />)}
+              <LabelList dataKey="etiqueta" position="right" style={{ fill: INK.primary, fontSize: 11 }} />
             </Bar>
             {promedio !== null && (
               <ReferenceLine

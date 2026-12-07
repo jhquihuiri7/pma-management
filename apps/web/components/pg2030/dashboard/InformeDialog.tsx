@@ -77,7 +77,10 @@ const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
  */
 export function GraficosInforme({ d, nodos }: { d: Pg2030Dashboard; nodos: React.MutableRefObject<Partial<Record<ClaveGrafico, HTMLDivElement | null>>> }) {
   const nada = () => {};
-  const puntos = d.instituciones.filter((i) => i.cuenta && i.coherencia !== "no_aplica" && i.fisico.valor !== null && i.presupuesto.valor !== null);
+  // Like cuadro 7: an institution that reported nothing is not a dot at the origin.
+  const puntos = d.instituciones.filter(
+    (i) => i.cuenta && i.coherencia !== "no_aplica" && i.coherencia !== "no_reporto" && i.fisico.valor !== null && i.presupuesto.valor !== null,
+  );
   const marco = (clave: ClaveGrafico, hijo: React.ReactNode) => (
     <div ref={(n) => { nodos.current[clave] = n; }} style={{ width: 600, padding: 12, background: "#ffffff" }}>{hijo}</div>
   );

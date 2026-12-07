@@ -43,17 +43,16 @@ test("the traffic light classifies the unrounded value, with no gaps between ban
   assert.equal(semaforo(0), "sin_avance");
 });
 
-test("a goal accumulates January to the cutoff, caps at 100 % and counts unsaved months as 0", () => {
+test("a goal accumulates January to the cutoff, caps at 100 % and counts as 0 when not reported", () => {
   // MAGP-like over-execution: 107,9 % physically becomes 100 %.
   const over = metaAlCorte(meses({ 1: [10, 0], 2: [10, 0], 3: [10, 0] }, { 1: [12, 0], 2: [10, 0], 3: [10.37, 0] }), T1.hasta, T1.exigidos);
   assert.equal(over.fisico.avance, 1);
   // Accrued above plan: the computable amount is the plan, the real one is kept.
   const gasto = metaAlCorte(meses({ 2: [1, 100] }, { 1: [0, 0], 2: [1, 130], 3: [0, 0] }), T1.hasta, T1.exigidos);
   assert.deepEqual([gasto.presupuesto.computable, gasto.presupuesto.devengado, gasto.presupuesto.avance], [100, 130, 1]);
-  // A month never saved counts as 0 and the goal is not "reported".
+  // A month of the quarter never saved: the goal is not reported and counts 0, what it saved is only shown.
   const parcial = metaAlCorte(meses({ 1: [1, 0], 2: [1, 0], 3: [1, 0] }, { 1: [1, 0], 2: [1, 0] }), T1.hasta, T1.exigidos);
-  assert.equal(parcial.fisico.avance, 2 / 3);
-  assert.equal(parcial.reportada, false);
+  assert.deepEqual([parcial.reportada, parcial.fisico.ejecutado, parcial.fisico.avance], [false, 2, 0]);
   // Months after the cutoff do not count.
   const futuro = metaAlCorte(meses({ 6: [5, 50] }, { 1: [0, 0], 2: [0, 0], 3: [0, 0] }), T1.hasta, T1.exigidos);
   assert.equal(futuro.aReportar, false);
@@ -107,6 +106,69 @@ test("an institution's budget average only uses goals with a planned budget (MDN
   assert.equal((mdn.presupuesto! * 100).toFixed(2), "87.56");
   assert.equal(mdn.fisico, 1);
   assert.equal(institucionAlCorte([sinPresupuesto]).sinPresupuesto, true);
+});
+
+test("every goal to report counts: a goal not reported counts 0, physical and accrual, whatever it saved (the Word's rule)", () => {
+  const plan = { 1: [1, 100], 2: [1, 0], 3: [2, 100] } as Record<number, [number, number]>;
+  const completa = metaAlCorte(meses(plan, { 1: [1, 100], 2: [1, 0], 3: [2, 100] }), T1.hasta, T1.exigidos);
+  // Two months saved, March never: not reported. It executed 2 of 4 and accrued $100 of $200, which is shown but counts 0.
+  const parcial = metaAlCorte(meses(plan, { 1: [1, 100], 2: [1, 0] }), T1.hasta, T1.exigidos);
+  const nunca = metaAlCorte(meses(plan), T1.hasta, T1.exigidos);
+  assert.deepEqual(
+    [parcial.reportada, parcial.fisico.ejecutado, parcial.fisico.avance, parcial.presupuesto.devengado, parcial.presupuesto.computable, parcial.presupuesto.avance],
+    [false, 2, 0, 100, 0, 0],
+  );
+  assert.deepEqual([nunca.reportada, nunca.fisico.avance, nunca.presupuesto.avance, nunca.presupuesto.computable], [false, 0, 0, 0]);
+  // The institution averages all three and adds up all three plans.
+  const inst = institucionAlCorte([completa, parcial, nunca]);
+  assert.equal(inst.fisico, 1 / 3);
+  assert.equal(inst.presupuesto, 1 / 3);
+  assert.equal(inst.coherencia, "coherente");
+  const total = dinero([completa, parcial, nunca]);
+  assert.deepEqual([total.planificado, total.computable, total.devengado], [600, 200, 200], "the accrual of a goal not reported is not added");
+});
+
+test("reported = saved and with something to show; the rest is without information: empty (saved) or not reported", () => {
+  const plan = { 1: [1, 0], 2: [1, 0], 3: [1, 0] } as Record<number, [number, number]>;
+  const estado = (m: ReturnType<typeof metaAlCorte>) => [m.guardada, m.reportada, m.sinInformacion, m.vacia];
+  // Every month saved with zeros: "vacía o con cero", not reported.
+  assert.deepEqual(estado(metaAlCorte(meses(plan, { 1: [0, 0], 2: [0, 0], 3: [0, 0] }), T1.hasta, T1.exigidos)), [true, false, true, true]);
+  // Never saved: not reported.
+  assert.deepEqual(estado(metaAlCorte(meses(plan), T1.hasta, T1.exigidos)), [false, false, true, false]);
+  // Zeros with a milestone written ("NINGUNO"): reported.
+  const conHitos = meses(plan, { 1: [0, 0], 2: [0, 0], 3: [0, 0] });
+  conHitos[1].hitosAlcanzados = "NINGUNO";
+  assert.deepEqual(estado(metaAlCorte(conHitos, T1.hasta, T1.exigidos)), [true, true, false, false]);
+  const enBlanco = meses(plan, { 1: [0, 0], 2: [0, 0], 3: [0, 0] });
+  enBlanco[0].hitosAlcanzados = "   ";
+  assert.equal(metaAlCorte(enBlanco, T1.hasta, T1.exigidos).vacia, true, "blank text is no information");
+  // An accrual is information, but a quarter not saved in full is not reported, and it is not "empty".
+  assert.deepEqual(estado(metaAlCorte(meses(plan, { 2: [0, 5] }), T1.hasta, T1.exigidos)), [false, false, true, false]);
+  // A milestone in a month never saved (a draft) is no information.
+  const borrador = meses(plan, { 1: [0, 0], 2: [0, 0], 3: [0, 0] });
+  borrador[3].hitosAlcanzados = "Avance";
+  assert.equal(metaAlCorte(borrador, T1.hasta, T1.exigidos).vacia, true);
+  // A goal with nothing to report in the cutoff is never "without information".
+  assert.deepEqual(estado(metaAlCorte(meses({ 6: [1, 0] }), T1.hasta, T1.exigidos)), [false, false, false, false]);
+});
+
+test("an institution that reported none of its goals is 'No reportó', whatever its zeros would say", () => {
+  const nada = metaAlCorte(meses({ 1: [1, 100] }), T1.hasta, T1.exigidos);
+  const sinPresupuesto = metaAlCorte(meses({ 2: [3, 0] }), T1.hasta, T1.exigidos);
+  // 0 % against 0 % would be "coherente", and with no budget "no_aplica": neither applies.
+  assert.deepEqual(institucionAlCorte([nada]), { fisico: 0, presupuesto: 0, sinPresupuesto: false, computable: 0, coherencia: "no_reporto" });
+  assert.equal(institucionAlCorte([sinPresupuesto]).coherencia, "no_reporto");
+  // One goal reported is enough to be evaluated.
+  const una = metaAlCorte(meses({ 1: [1, 100] }, { 1: [1, 100], 2: [0, 0], 3: [0, 0] }), T1.hasta, T1.exigidos);
+  assert.equal(institucionAlCorte([una, nada]).coherencia, "coherente");
+  // January saved with progress, no quarter complete: not reported, so it counts 0 and the institution did not report.
+  const aMedias = metaAlCorte(meses({ 1: [1, 100], 2: [1, 100] }, { 1: [1, 100] }), T1.hasta, T1.exigidos);
+  assert.deepEqual([aMedias.reportada, aMedias.sinInformacion, aMedias.vacia], [false, true, false]);
+  assert.deepEqual(institucionAlCorte([aMedias, nada]), { fisico: 0, presupuesto: 0, sinPresupuesto: false, computable: 0, coherencia: "no_reporto" });
+  // Every month saved, all with zeros: empty, so not reported either.
+  const ceros = metaAlCorte(meses({ 1: [1, 0] }, { 1: [0, 0], 2: [0, 0], 3: [0, 0] }), T1.hasta, T1.exigidos);
+  assert.equal(institucionAlCorte([ceros]).coherencia, "no_reporto");
+  assert.equal(institucionAlCorte([]).coherencia, "no_aplica", "no goals: not obligated");
 });
 
 test("reporting compliance by institution", () => {

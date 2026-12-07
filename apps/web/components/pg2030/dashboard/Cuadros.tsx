@@ -29,6 +29,13 @@ function EstadoSemaforo({ d, semaforo }: { d: Pg2030Dashboard; semaforo: Pg2030S
   return semaforo ? <Estado {...d.leyenda.semaforo[semaforo]} /> : <span className="text-xs text-slate-400">No aplica</span>;
 }
 
+/** Obligated, with no goal reported and nothing saved in any: counted at 0 % (rule of 2026-12-04), labelled apart. */
+const noReporto = (i: Pg2030DashboardInstitucion) => i.coherencia === "no_reporto";
+
+function EstadoInstitucion({ d, i, semaforo }: { d: Pg2030Dashboard; i: Pg2030DashboardInstitucion; semaforo: Pg2030Semaforo | null }) {
+  return noReporto(i) ? <Estado {...d.leyenda.coherencia.no_reporto} /> : <EstadoSemaforo d={d} semaforo={semaforo} />;
+}
+
 /** Cuadro 2: who was called to plan the year and what came back. */
 export function CuadroPlanificacion({ d }: { d: Pg2030Dashboard }) {
   const p = d.planificacion;
@@ -68,6 +75,10 @@ export function CuadroCumplimiento({ d, onSelect }: Props) {
         <Tile label="No cumplieron" value={deTotal(c.noCumplio, c.obligadas)} />
         <Tile label="Metas reportadas" value={deTotal(c.reportadas, c.aReportar)}
           hint={c.aReportar > 0 ? formatPct(c.reportadas / c.aReportar) : undefined} />
+        <Tile label="Metas sin información (cuentan 0 %)" value={deTotal(c.sinInformacion.total, c.aReportar)}
+          hint={c.sinInformacion.total > 0
+            ? `${c.sinInformacion.vacias} reportadas vacías o con cero · ${c.sinInformacion.noReportadas} no reportadas`
+            : undefined} />
       </div>
       {obligadas.length > 0 && (
         <Table>
@@ -100,7 +111,7 @@ export function CuadroAlineacion({ d }: { d: Pg2030Dashboard }) {
   const { categorias, porEje } = d.alineacion;
   return (
     <Cuadro numero={4} titulo="Alineación de las metas con el Plan"
-      descripcion="Metas reportadas por eje, según la clasificación automática con IA. Nadie la edita.">
+      descripcion="Metas a reportar en el corte, por eje, según la clasificación automática con IA. Nadie la edita.">
       {porEje.length === 0 ? <SinDatos /> : (
         <>
           <AlineacionChart
@@ -141,12 +152,12 @@ export function CuadroAvanceFisico({ d, onSelect }: Props) {
     .sort((a, b) => b.fisico.valor! - a.fisico.valor! || a.institucion.sigla.localeCompare(b.institucion.sigla));
   return (
     <Cuadro numero={5} titulo="Avance físico"
-      descripcion="Promedio de las metas reportadas de cada institución; el total es el promedio de las instituciones. Toca una barra para ver sus metas."
+      descripcion="Promedio de las metas a reportar de cada institución: las no reportadas o vacías cuentan 0 %. El total es el promedio de las instituciones obligadas. Toca una barra para ver sus metas."
       accion={<AvanceHeadline valor={d.avanceFisico.valor} semaforo={d.avanceFisico.semaforo} d={d} />}>
       {filas.length === 0 ? <SinDatos /> : (
         <>
           <AvanceFisicoChart
-            filas={filas.map((i) => ({ id: i.institucion.id, sigla: i.institucion.sigla, valor: i.fisico.valor!, semaforo: i.fisico.semaforo! }))}
+            filas={filas.map((i) => ({ id: i.institucion.id, sigla: i.institucion.sigla, valor: i.fisico.valor!, semaforo: i.fisico.semaforo!, noReporto: noReporto(i) }))}
             promedio={d.avanceFisico.valor}
             leyenda={d.leyenda}
             onSelect={onSelect}
@@ -165,9 +176,9 @@ export function CuadroAvanceFisico({ d, onSelect }: Props) {
                 {filas.map((i) => (
                   <TableRow key={i.institucion.id}>
                     <TableCell><Sigla i={i} onSelect={onSelect} /></TableCell>
-                    <TableCell className="text-right tabular-nums">{i.metas.filter((m) => m.cuenta).length}</TableCell>
+                    <TableCell className="text-right tabular-nums">{deTotal(i.reportadas, i.aReportar)}</TableCell>
                     <TableCell className="text-right tabular-nums">{formatPct(i.fisico.valor)}</TableCell>
-                    <TableCell><EstadoSemaforo d={d} semaforo={i.fisico.semaforo} /></TableCell>
+                    <TableCell><EstadoInstitucion d={d} i={i} semaforo={i.fisico.semaforo} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -195,10 +206,11 @@ export function CuadroPresupuesto({ d }: { d: Pg2030Dashboard }) {
   const semaforos = [
     ...(Object.keys(d.leyenda.semaforo) as Pg2030Semaforo[]).map((k) => ({ ...d.leyenda.semaforo[k], n: p.institucionesPorSemaforo[k] })),
     { label: "Sin presupuesto planificado", color: "#b5b4ae", n: p.institucionesPorSemaforo.sin_presupuesto },
+    { ...d.leyenda.coherencia.no_reporto, n: p.institucionesPorSemaforo.no_reporto },
   ];
   return (
     <Cuadro numero={6} titulo="Avance presupuestario"
-      descripcion="Devengado sobre planificado al corte, en dólares. En cada meta el devengado cuenta hasta lo planificado."
+      descripcion="Devengado sobre planificado al corte, en dólares, de todas las metas a reportar: lo no reportado cuenta con devengado cero. En cada meta el devengado cuenta hasta lo planificado."
       accion={<AvanceHeadline valor={p.total.avance} semaforo={p.total.semaforo} d={d} />}>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile label="Planificado al corte" value={formatUsd(p.total.planificado)} />
@@ -264,21 +276,24 @@ function TablaDinero({ filas, etiqueta, d }: {
 
 /** Cuadro 7: whether physical and budget progress move together (±5 points). */
 export function CuadroCoherencia({ d, onSelect }: Props) {
+  // An institution that reported nothing has no measured pair to compare: a dot at the
+  // origin would read as coherent. It goes in the table and the line below instead.
   const puntos = d.instituciones.filter(
-    (i) => i.cuenta && i.coherencia !== "no_aplica" && i.fisico.valor !== null && i.presupuesto.valor !== null,
+    (i) => i.cuenta && i.coherencia !== "no_aplica" && !noReporto(i) && i.fisico.valor !== null && i.presupuesto.valor !== null,
   );
-  const sinPresupuesto = d.instituciones.filter((i) => i.cuenta && i.presupuesto.sinPresupuesto);
+  const sinReporte = d.instituciones.filter((i) => i.cuenta && noReporto(i));
+  const sinPresupuesto = d.instituciones.filter((i) => i.cuenta && !noReporto(i) && i.presupuesto.sinPresupuesto);
   return (
     <Cuadro numero={7} titulo="Coherencia entre avance físico y presupuestario"
       descripcion="Coherente cuando ambos avances difieren en 5 puntos o menos. Toca un punto para ver las metas de la institución.">
       <div className="flex flex-wrap gap-x-4 gap-y-1">
-        {(["coherente", "sin_financiamiento", "incoherencia_brecha"] as const).map((k) => (
+        {(["coherente", "sin_financiamiento", "incoherencia_brecha", "no_reporto"] as const).map((k) => (
           <Estado key={k} color={d.leyenda.coherencia[k].color} label={`${d.leyenda.coherencia[k].label}: ${d.coherenciaConteo[k]}`} />
         ))}
       </div>
-      {puntos.length === 0 ? <SinDatos /> : (
+      {puntos.length === 0 && sinReporte.length === 0 ? <SinDatos /> : (
         <>
-          <CoherenciaChart
+          {puntos.length > 0 && <CoherenciaChart
             puntos={puntos.map((i) => ({
               id: i.institucion.id,
               sigla: i.institucion.sigla,
@@ -288,7 +303,7 @@ export function CuadroCoherencia({ d, onSelect }: Props) {
             }))}
             leyenda={d.leyenda}
             onSelect={onSelect}
-          />
+          />}
           <VerTabla>
             <Table>
               <TableHeader>
@@ -312,10 +327,25 @@ export function CuadroCoherencia({ d, onSelect }: Props) {
                     <TableCell><Estado {...d.leyenda.coherencia[i.coherencia]} /></TableCell>
                   </TableRow>
                 ))}
+                {sinReporte.map((i) => (
+                  <TableRow key={i.institucion.id}>
+                    <TableCell><Sigla i={i} onSelect={onSelect} /></TableCell>
+                    <TableCell className="text-right tabular-nums">{formatPct(i.fisico.valor)}</TableCell>
+                    <TableCell className="text-right tabular-nums">{i.presupuesto.sinPresupuesto ? "Sin presupuesto" : formatPct(i.presupuesto.valor)}</TableCell>
+                    <TableCell className="text-right text-slate-400">—</TableCell>
+                    <TableCell><Estado {...d.leyenda.coherencia.no_reporto} /></TableCell>
+                  </TableRow>
+                ))}
               </TableBody>
             </Table>
           </VerTabla>
         </>
+      )}
+      {sinReporte.length > 0 && (
+        <p className="text-xs text-slate-600">
+          <span className="font-medium">No reportaron</span> (lo no reportado cuenta 0 % y no se evalúa su coherencia):{" "}
+          {sinReporte.map((i) => i.institucion.sigla).join(", ")}.
+        </p>
       )}
       {sinPresupuesto.length > 0 && (
         <p className="text-xs text-slate-600">
@@ -369,5 +399,5 @@ export function CuadroInversion({ d }: { d: Pg2030Dashboard }) {
 }
 
 function SinDatos() {
-  return <p className="py-6 text-center text-sm text-slate-500">No hay metas reportadas que cuenten en este corte.</p>;
+  return <p className="py-6 text-center text-sm text-slate-500">No hay metas a reportar en este corte.</p>;
 }

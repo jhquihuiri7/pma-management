@@ -307,6 +307,10 @@ errores del sistema:
 6. Los cuadros 2 y 3 incluyen GAD, CGREG y direcciones distritales. Para
    comparar con el informe hay que filtrar por tipo Ejecutivo.
 7. Los hitos y el presupuesto referencial salen del catálogo (§3).
+8. Desde el 2026-12-04, las metas a reportar que no se reportaron, o que se
+   reportaron vacías, cuentan con 0 % en promedios y sumas (§9.3). El T1 las
+   dejaba fuera, así que sus promedios salen más altos que los del sistema
+   cuando alguna institución no reportó.
 
 ### Bloqueo
 
@@ -444,31 +448,52 @@ la Cooperación en la Tabla 4 del T1.
 
 ### 9.3 Qué metas entran en cada cuadro
 
-Igual que el T1 (decisión D2). Es una regla automática, no una opción de
+Desde el 2026-12-04 se evalúa contra **todo lo que se tenía que reportar**
+(reemplaza la decisión D2, ver §13). Es una regla automática, no una opción de
 excluir:
 
 | Cuadro | Metas que entran |
 |---|---|
 | 2 (planificación del año) | Todas las metas del año |
-| 3 (cumplimiento del reporte) | Las metas a reportar en el corte |
-| 4 a 8, semáforo y coherencia | Solo las metas **reportadas** en el corte |
+| 3 (cumplimiento del reporte) y 4 (alineación) | Las metas a reportar en el corte, como la Tabla 2 del informe trimestral (2026-12-07; antes, todas las metas del año) |
+| 5 a 8, semáforo y coherencia | Las mismas metas **a reportar** en el corte, se hayan reportado o no |
 
-- Las metas a reportar que no se reportaron no entran en promedios ni en sumas
-  (no cuentan como 0). Aparecen aparte, con su número y su presupuesto
-  planificado, como "% del presupuesto previsto sin reporte" (el 9 % del T1).
-- Una institución sin metas reportadas no aparece en los cuadros 5 y 7.
+- **Lo no reportado cuenta como 0.** Cada meta a reportar entra en promedios y
+  sumas. La que no se reportó (§9.7) entra con 0 % de avance físico y
+  presupuestario, y su presupuesto planificado entra sin devengado, aunque haya
+  guardado algún mes: lo guardado solo se muestra en el detalle de la meta. Es
+  la regla del informe trimestral en Word (2026-12-07: el módulo sigue la misma
+  lógica).
+- **Metas sin información:** las metas a reportar que no se reportaron; son
+  siempre a reportar − reportadas. Se cuentan en dos grupos: las que guardaron
+  los meses del trimestre vacíos o con cero ("vacías o con cero") y las que no
+  los guardaron ("no reportadas"). El cuadro 3 las muestra y el informe las
+  nombra en una frase: «se contabilizan con 0 % las X metas sin información: I
+  se reportaron vacías o con cero y J no fueron reportadas».
+- El presupuesto planificado de las metas que no se reportaron sigue
+  apareciendo aparte, como "% del presupuesto previsto sin reporte" (el 9 % del
+  T1). Es un dato informativo: ese monto ya está dentro de los totales.
+- Una institución obligada que **no reportó ninguna** de sus metas a reportar
+  aparece en los cuadros 5, 6 y 7 con 0 % y el rótulo **"No reportó"** (§9.5,
+  §9.6).
+- No hay cifras calculadas solo con lo reportado, ni en el dashboard ni en el
+  informe.
 
 ### 9.4 Agregación
 
 | Nivel | Cálculo |
 |---|---|
-| Institución, físico | Promedio simple de sus metas con avance físico calculable |
-| Institución, presupuesto | Promedio simple de sus metas con Σ planificado > 0. Si no tiene ninguna: "Sin presupuesto definido". Así se reproduce el 87,56 % de MDN en el T1 |
-| Total físico | Promedio simple de los promedios institucionales. Aplicado a los promedios de la Tabla 3 del T1, da su 80,22 % |
+| Institución, físico | Promedio simple de sus metas a reportar con avance físico calculable, reportadas o no |
+| Institución, presupuesto | Promedio simple de sus metas a reportar con Σ planificado > 0. Si no tiene ninguna: "Sin presupuesto definido". Así se reproduce el 87,56 % de MDN en el T1 |
+| Total físico | Promedio simple de los promedios institucionales de todas las instituciones obligadas, también las que no reportaron. Aplicado a los promedios de la Tabla 3 del T1, da su 80,22 % |
 | Con filtro de eje o de tipo de institución | Cada cuadro se recalcula con las mismas reglas, solo con las metas que pasan el filtro. El promedio de cada institución usa solo esas metas, y el total físico (la línea del cuadro 5) es el promedio simple de esos promedios |
 | Totales en dólares (general, por fuente, por tipo de inversión) | Σ devengado computable ÷ Σ planificado de las metas que entran |
 
 El avance físico **no se suma** entre metas: las unidades son distintas.
+
+Las cifras del T1 que se citan en esta sección se calcularon dejando fuera lo
+no reportado (la regla D2, ya reemplazada). Sirven para comprobar las fórmulas,
+no los totales con la regla actual.
 
 **Caso de prueba (Tabla 4 del T1):** $252.771,42 ÷ $423.485,42 = 59,69 %. Esas
 son las cifras de la tabla; el párrafo del informe redondea distinto. Con el
@@ -491,18 +516,27 @@ tope y sin redondear, en intervalos sin huecos:
 | Rojo | Avance menor al esperado | > 0 % y < 70 % |
 | — | Sin avance | 0 % |
 
-"No reportó" se muestra aparte de "0 %".
+Una institución que no reportó (§9.6) se muestra con 0 % y el rótulo "No
+reportó" en lugar del color del semáforo. En el cuadro 6 se cuenta aparte del
+semáforo presupuestario.
 
 ### 9.6 Coherencia físico vs presupuesto, por institución
 
 Se evalúa en este orden y gana la primera condición que se cumpla:
 
-1. Sin avance físico calculable → **No aplica**.
-2. Avance físico = 0 y sin presupuesto definido → **No aplica**.
-3. Avance físico > 0 y (sin presupuesto definido o devengado computable = 0) →
+1. Tiene metas a reportar y no reportó ninguna (§9.7) → **No reportó** (desde
+   el 2026-12-04). No es coherente ni incoherente: su 0 % no compara dos
+   avances medidos.
+2. Sin avance físico calculable → **No aplica**.
+3. Avance físico = 0 y sin presupuesto definido → **No aplica**.
+4. Avance físico > 0 y (sin presupuesto definido o devengado computable = 0) →
    **Sin financiamiento**.
-4. |físico − presupuestario| ≤ 5 puntos → **Coherente**.
-5. En otro caso → **Incoherencia: brecha**.
+5. |físico − presupuestario| ≤ 5 puntos → **Coherente**.
+6. En otro caso → **Incoherencia: brecha**.
+
+En el cuadro 7, una institución "No reportó" no se dibuja como punto: en (0, 0)
+quedaría dentro de la franja de ±5 puntos y se leería como coherente. Va en la
+tabla y en una línea aparte bajo el gráfico.
 
 El dashboard y el Word usan un solo rótulo, "Sin financiamiento", en la
 columna de coherencia.
@@ -511,8 +545,12 @@ columna de coherencia.
 
 - **A reportar en Tn:** Σ físico planificado + Σ presupuesto planificado, de
   enero al fin de Tn, mayor que 0.
-- **Reportada en Tn:** los 3 meses del trimestre n están guardados. No se exigen
-  los meses de cortes anteriores ya cerrados.
+- **Reportada en Tn:** es a reportar, los 3 meses del trimestre n están
+  guardados (no se exigen los de cortes anteriores ya cerrados) y hay algo que
+  mostrar de enero al fin de Tn en los meses guardados: ejecución física,
+  devengado o algún hito escrito. La que guardó los meses vacíos o con cero no
+  está reportada, como en el informe trimestral, donde lo que vino vacío sigue
+  como no reportado (2026-12-07).
 - **Por institución y corte:**
 
   | Estado | Regla |
@@ -522,7 +560,11 @@ columna de coherencia.
   | Parcial | Reportó algunas |
   | No cumplió | No reportó ninguna |
 
-  % de cumplimiento = reportadas ÷ a reportar.
+  % de cumplimiento = reportadas ÷ a reportar. "No cumplió" en el cuadro 3 y
+  "No reportó" en los cuadros 5 a 7 son las mismas instituciones.
+- **Metas sin información** (§9.3): el cuadro 3 da su total (a reportar −
+  reportadas) y cuántas se reportaron vacías o con cero y cuántas no se
+  reportaron.
 - **Un corte todavía abierto** aparece como "En curso" y se calcula solo con
   los meses ya terminados.
 
@@ -549,19 +591,20 @@ El reportero solo ve su institución.
 |---|---|---|---|
 | 1 | Resumen del Plan: ejes, objetivos, políticas, metas, hitos, proyectos y presupuesto referencial | Antecedentes | Tarjetas |
 | 2 | Planificación del año: instituciones convocadas con metas, que declararon sin acciones y sin respuesta; metas institucionales; % con presupuesto | 6a | Tarjetas y lista |
-| 3 | Cumplimiento del reporte: obligadas, cumplió, parcial y no cumplió; detalle por institución | 2b, Tabla 5 | Tarjetas y tabla |
-| 4 | Alineación por eje, por categoría de contribución (más la columna "Pendiente de clasificación" si la hay) | Tabla 2 | Barras apiladas y tabla |
-| 5 | Avance físico por institución | Tabla 3 | Barras horizontales con semáforo y línea del promedio |
+| 3 | Cumplimiento del reporte: obligadas, cumplió, parcial y no cumplió; metas sin información (vacías o con cero, y no reportadas); detalle por institución | 2b, Tabla 5 | Tarjetas y tabla |
+| 4 | Alineación por eje de las metas a reportar en el corte, por categoría de contribución (más la columna "Pendiente de clasificación" si la hay). Cada meta cuenta una vez, así que la tabla suma las metas a reportar | Tabla 2 | Barras apiladas y tabla |
+| 5 | Avance físico por institución, también las que no reportaron ("No reportó") | Tabla 3 | Barras horizontales con semáforo y línea del promedio |
 | 6 | Presupuesto por fuente de financiamiento | Tabla 4 | Barras de planificado vs devengado y tabla |
-| 7 | Coherencia físico vs presupuesto por institución | Tabla 5, pág. 13 | Dispersión con franja de ±5 puntos y tabla |
+| 7 | Coherencia físico vs presupuesto por institución. Las que no reportaron van en la tabla y en una línea aparte, no como punto | Tabla 5, pág. 13 | Dispersión con franja de ±5 puntos y tabla |
 | 8 | Presupuesto por tipo de inversión, filtrable por fuente | Nuevo | Barras de planificado vs devengado y tabla |
 
 Además, el cuadro 6 muestra:
 - las metas a reportar con presupuesto planificado al corte;
 - las metas con presupuesto que reportaron;
-- el % del presupuesto previsto sin reporte;
-- la cantidad de instituciones por color del semáforo presupuestario, incluida
-  "Sin presupuesto definido".
+- el % del presupuesto previsto sin reporte, como dato informativo (ese monto
+  ya está en los totales);
+- la cantidad de instituciones por color del semáforo presupuestario, más
+  "Sin presupuesto definido" y "No reportó".
 
 **Opcionales, no confirmados:** cobertura de los 139 proyectos por eje y
 evolución de T1 a T4.
@@ -589,10 +632,18 @@ El Word del T1 no es una plantilla: es un informe ya lleno y sin marcadores.
   - La Metodología se reescribe a partir del T1 para que coincida con §9: la
     Tabla 1 con los intervalos de §9.5 y "No reportó" aparte; las cuatro
     categorías de contribución, incluida "Sin alineación"; los estados de
-    coherencia de §9.6, incluido "No aplica"; y el tope de 100 % en el avance
-    físico y en el devengado.
-  - Se quita el párrafo de reportes "excluidos del análisis cuantitativo",
-    porque el sistema no excluye datos.
+    coherencia de §9.6, incluidos "No aplica" y "No reportó"; y el tope de
+    100 % en el avance físico y en el devengado.
+  - El párrafo de reportes "excluidos del análisis cuantitativo" se reemplaza
+    por la regla de §9.3: lo que se debía reportar y no se reportó, o se
+    reportó vacío, se contabiliza con 0 %.
+  - En Resultados, el párrafo de cumplimiento del reporte dice cuántas metas sin
+    información se contabilizan con 0 % y por qué (§9.3). La Tabla 2 cuenta,
+    como el cuadro 4, las metas a reportar en el corte, con la columna
+    "Distribución Total" y los ejes en el orden del informe (Comunidad,
+    Economía, Entorno, Hábitat, Gobernanza). La Tabla 4 lista las fuentes con
+    presupuesto planificado al corte, en orden alfabético, y "Sin fuente
+    definida" al final para las metas sin fuente.
 
 | Sección | Cómo se llena |
 |---|---|
@@ -764,8 +815,12 @@ abrirlo. La técnica se elige en la fase 6 (§12).
 
 - **D1 — Primer año:** 2026 desde el T2. El administrador carga los datos a mano
   para contrastarlos con los resultados que ya tiene (§7, carga inicial).
-- **D2 — Metas no reportadas:** quedan fuera de promedios y sumas, como en el T1
-  (§9.3).
+- **D2 — Metas no reportadas:** quedaban fuera de promedios y sumas, como en el
+  T1. **Reemplazada el 2026-12-04:** toda meta a reportar cuenta, y lo no
+  reportado o reportado vacío vale 0 (§9.3). Los porcentajes deben mostrar el
+  cumplimiento real frente a todo lo que se tenía que hacer, no solo frente a lo
+  que se reportó. Una institución que no reportó nada lleva el rótulo "No
+  reportó" (§9.6).
 - **D3 — Tope del presupuesto:** el devengado de cada meta se limita a lo
   planificado, como en el T1 (§9.2).
 - **D4 — Hitos al 2030:** se muestra la cifra calculada del catálogo (51 hoy)

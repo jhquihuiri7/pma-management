@@ -11,7 +11,8 @@ import { ESTADO_REPORTE } from "./Cuadros";
 function alertas(m: Pg2030DashboardMeta): string[] {
   const out: string[] = [];
   if (!m.aReportar) out.push("No tenía meses que reportar en este corte.");
-  else if (!m.reportada) out.push("No reportó todos los meses del corte: no cuenta en los promedios.");
+  else if (m.vacia) out.push("Se reportó vacía o con cero: cuenta con 0 % en los promedios.");
+  else if (!m.reportada) out.push("No reportó todos los meses del corte: cuenta con 0 % en los promedios, aunque haya guardado algún mes.");
   if (m.fisico.estado === "ejecutado_sin_programacion") out.push("Reportó avance físico sin haberlo planificado.");
   if (m.fisico.estado === "sin_programacion") out.push("Sin avance físico planificado al corte.");
   if (m.presupuesto.estado === "devengado_sin_programacion") out.push("Devengó sin presupuesto planificado.");
@@ -51,7 +52,9 @@ export default function InstitucionDetalle({
               <Tile label="Metas reportadas" value={deTotal(inst.reportadas, inst.aReportar)}
                 hint={<Estado {...ESTADO_REPORTE[inst.estadoReporte]} />} />
               <Tile label="Avance físico" value={formatPct(inst.fisico.valor)}
-                hint={inst.fisico.semaforo && <Estado {...d.leyenda.semaforo[inst.fisico.semaforo]} />} />
+                hint={inst.coherencia === "no_reporto"
+                  ? <Estado {...d.leyenda.coherencia.no_reporto} />
+                  : inst.fisico.semaforo && <Estado {...d.leyenda.semaforo[inst.fisico.semaforo]} />} />
               <Tile label="Avance presupuestario" value={formatPct(inst.presupuesto.valor)}
                 hint={inst.presupuesto.sinPresupuesto
                   ? "Sin presupuesto planificado"
