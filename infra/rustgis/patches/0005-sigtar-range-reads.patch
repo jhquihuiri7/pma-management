@@ -1,0 +1,82 @@
+diff --git a/apps/rustgis-web/src/web.rs b/apps/rustgis-web/src/web.rs
+index 454c08f..f3062f6 100644
+--- a/apps/rustgis-web/src/web.rs
++++ b/apps/rustgis-web/src/web.rs
+@@ -609,11 +609,17 @@ fn read_bitmap(bitmap: &web_sys::ImageBitmap, w: u32, h: u32) -> Result<Vec<u8>,
+ /// Downloads the user asked for have none.
+ const STALL_MS: i32 = 30_000;
+ 
+-/// What a step of a fetch waits for, or `None` once it has gone [`STALL_MS`] with nothing (the
+-/// fetch is then aborted through `abort`).
++/// SIGTAR: the same for a part of a data file read in place (a FlatGeobuf's features, a COG's
++/// tiles): a read waits for every part of a round before it goes on, so one part that never
++/// answers would leave its layer blank for good. Given up sooner, it is asked for again.
++const RANGE_STALL_MS: i32 = 20_000;
++
++/// What a step of a fetch waits for, or `None` once it has gone `ms` with nothing (the fetch is
++/// then aborted through `abort`).
+ async fn unless_stalled(
+     step: js_sys::Promise,
+     abort: Option<&web_sys::AbortController>,
++    ms: i32,
+ ) -> Option<Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>> {
+     let Some(abort) = abort else { return Some(wasm_bindgen_futures::JsFuture::from(step).await) };
+     let stalled = wasm_bindgen::JsValue::from_str("rustgis-stalled");
+@@ -621,7 +627,7 @@ async fn unless_stalled(
+     let handle = std::cell::Cell::new(None);
+     let timer = js_sys::Promise::new(&mut |resolve, _| {
+         if let Some(w) = web_sys::window() {
+-            handle.set(w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, STALL_MS, &marker).ok());
++            handle.set(w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &marker).ok());
+         }
+     });
+     let raced = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&step, &timer))).await;
+@@ -666,12 +672,27 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+         (None, None) => None,
+     };
+     let init = web_sys::RequestInit::new();
+-    // A tile or document that stalls is given up (see `STALL_MS`).
+-    let abort = if limit.is_none() { web_sys::AbortController::new().ok() } else { None };
++    // SIGTAR: a part of a data file (a download asked for by range) is read in place, a round of
++    // parts at a time.
++    let data_range = limit.is_some() && asked.is_some();
++    // A tile or document that stalls is given up (see `STALL_MS`), and so is a part of a data
++    // file (see `RANGE_STALL_MS`).
++    let abort = if limit.is_none() || data_range { web_sys::AbortController::new().ok() } else { None };
+     if let Some(a) = &abort {
+         init.set_signal(Some(&a.signal()));
+     }
+-    let stalled = || format!("nothing came in {} seconds", STALL_MS / 1000);
++    let stall_ms = if data_range { RANGE_STALL_MS } else { STALL_MS };
++    // SIGTAR: a part of a data file that stalls is dropped, not failed: its read asks for it
++    // again in its next round (`rustgis_data::source::remote`), where a failure would leave the
++    // layer blank until the view moves on.
++    let stalled = || if data_range { cache::DROPPED.to_string() } else { format!("nothing came in {} seconds", stall_ms / 1000) };
++    // SIGTAR: byte ranges bypass the browser's HTTP cache. Chrome on Windows can leave one of
++    // several range requests to the same address pending forever on its cache entry (PMTiles
++    // reads by range with `cache: "no-store"` there for the same reason); a read waits for every
++    // part of its round, so its layer stayed blank. The app keeps what it fetched (`Remote`).
++    if asked.is_some() {
++        let _ = js_sys::Reflect::set(init.as_ref(), &"cache".into(), &"no-store".into());
++    }
+     if asked.is_some() || !prepared.headers.is_empty() {
+         let headers = web_sys::Headers::new().map_err(err)?;
+         if let Some(r) = &asked {
+@@ -694,7 +715,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+     let promise = window.fetch_with_str_and_init(request, &init);
+     // A refused fetch is an opaque TypeError ("Failed to fetch") by design: the browser doesn't
+     // say why, so the likely reasons are named, with the browser's own message but not its stack.
+-    let resp: web_sys::Response = unless_stalled(promise, abort.as_ref())
++    let resp: web_sys::Response = unless_stalled(promise, abort.as_ref(), stall_ms)
+         .await
+         .ok_or_else(stalled)?
+         .map_err(|e| {
+@@ -742,7 +763,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+         loop {
+             // Headers came and then the body stalled: given up as a fetch that doesn't answer.
+             // (Aborting the fetch has cancelled its body too.)
+-            let Some(chunk) = unless_stalled(reader.read(), abort.as_ref()).await else { return Err(stalled()) };
++            let Some(chunk) = unless_stalled(reader.read(), abort.as_ref(), stall_ms).await else { return Err(stalled()) };
+             let chunk = chunk.map_err(err)?;
+             if js_sys::Reflect::get(&chunk, &"done".into()).ok().and_then(|d| d.as_bool()).unwrap_or(true) {
+                 break;

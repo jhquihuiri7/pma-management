@@ -77,6 +77,29 @@ capa desde el catálogo.
 
 Una versión de RustGIS sin el parche ignora los parámetros y se comporta como antes.
 
+## Qué cambia `patches/0005-sigtar-range-reads.patch`
+
+Solo `apps/rustgis-web/src/web.rs` (`fetch_bytes`, el `fetch` del navegador). Una capa leída por
+rango desde el catálogo (p. ej. `encañadas_galapagos_Pol`, 539 polígonos, FlatGeobuf de 4,9 MB)
+a veces **no se dibujaba nunca** y su tabla de atributos salía vacía. Solo volvía a leerse al
+añadir otra capa, porque eso reparte de nuevo la memoria y reinicia todas las lecturas.
+
+Causa: RustGIS lee la capa en rondas de pedidos de rango simultáneos al mismo URL (la muestra
+inicial de 64 entidades son 59 a la vez) y no sigue hasta que responden todos. La caché HTTP de
+Chrome atiende los pedidos a un mismo URL de uno en uno: mientras uno de rango sigue pendiente,
+los demás de ese archivo esperan detrás. En Chrome de Windows uno de ellos se queda pendiente
+para siempre. Los datos se piden sin tiempo límite, así que la ronda no terminaba nunca y la capa
+quedaba en blanco. Visto en producción el 2026-12-07 y el 2026-12-08 (Chrome 158, Windows): 59 de
+60 pedidos llegaron a nginx y no hubo más. PMTiles lee por rango con `cache: "no-store"` en
+Chromium para Windows por el mismo motivo. Con el parche:
+
+- Todo pedido con `Range` se hace con `cache: "no-store"`: no pasa por la caché HTTP del navegador
+  ni por su bloqueo. RustGIS guarda en memoria lo que ya trajo, así que la sesión no vuelve a pedirlo.
+- Un pedido de rango de datos sin respuesta en 20 s se aborta y se da por descartado: su lectura
+  lo pide otra vez en la ronda siguiente, en vez de esperar para siempre.
+
+Las teselas y las descargas completas no cambian.
+
 Los archivos modificados llevan comentarios «SIGTAR» y los parches se sirven junto a la app en
 `/geo/workspace/app/sigtar-patches/` (Apache-2.0 §4). `LICENSE` y `THIRD-PARTY-LICENSES.txt` de
 RustGIS se sirven tal cual.
