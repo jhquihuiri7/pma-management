@@ -7,10 +7,10 @@ import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { gunzip as gunzipCallback } from "node:zlib";
-import { listLayers, getLayerDataPath } from "/app/apps/api/dist/apps/api/src/modules/geo/layersModule.js";
-import { listRasterLayers, getRasterRow } from "/app/apps/api/dist/apps/api/src/modules/geo/rasterLayersModule.js";
-import { getStorage, buildGeoLayerSourcePath } from "/app/apps/api/dist/apps/api/src/storage/index.js";
-import { closeDb } from "/app/apps/api/dist/apps/api/src/db/client.js";
+import { listLayers, getLayerDataPath } from "/app/dist/apps/api/src/modules/geo/layersModule.js";
+import { listRasterLayers, getRasterRow } from "/app/dist/apps/api/src/modules/geo/rasterLayersModule.js";
+import { getStorage, buildGeoLayerSourcePath } from "/app/dist/apps/api/src/storage/index.js";
+import { closeDb } from "/app/dist/apps/api/src/db/client.js";
 
 const gunzip = promisify(gunzipCallback);
 const [root, rasterArg] = process.argv.slice(2);

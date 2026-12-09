@@ -1,4 +1,4 @@
-// Copy of scripts/sc-predios-criticos/load.mjs with the current module path (/app/apps/api/dist); run with cwd /app/apps/api.
+// Copy of scripts/sc-predios-criticos/load.mjs with the module path of the current pma-api image (/app/dist; find it with `find / -name mapsModule.js`); run with cwd /app.
 // Runs INSIDE the pma-api container with the deployed modules, so maps, layers
 // and rasters follow the same paths (NAS, revisions, durable intents, queue) as
 // the web editor.
@@ -10,19 +10,19 @@ import { createReadStream } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { gunzip as gunzipCallback } from "node:zlib";
-import { createMap, listMaps, updateMap } from "/app/apps/api/dist/apps/api/src/modules/geo/mapsModule.js";
-import { createLayer, listLayers, updateLayer, getLayerDataPath } from "/app/apps/api/dist/apps/api/src/modules/geo/layersModule.js";
+import { createMap, listMaps, updateMap } from "/app/dist/apps/api/src/modules/geo/mapsModule.js";
+import { createLayer, listLayers, updateLayer, getLayerDataPath } from "/app/dist/apps/api/src/modules/geo/layersModule.js";
 import {
   listRasterLayers, createRasterLayer, compensateRasterLayerCreation,
-} from "/app/apps/api/dist/apps/api/src/modules/geo/rasterLayersModule.js";
-import { lockAndAssertGeoEditor } from "/app/apps/api/dist/apps/api/src/modules/geo/authorization.js";
-import { beginDurableStorageIntent } from "/app/apps/api/dist/apps/api/src/modules/shared/durableFilePersistence.js";
+} from "/app/dist/apps/api/src/modules/geo/rasterLayersModule.js";
+import { lockAndAssertGeoEditor } from "/app/dist/apps/api/src/modules/geo/authorization.js";
+import { beginDurableStorageIntent } from "/app/dist/apps/api/src/modules/shared/durableFilePersistence.js";
 import {
   getStorage, buildGeoRasterDir, buildGeoRasterOriginalPath, buildGeoLayerSourcePath,
-} from "/app/apps/api/dist/apps/api/src/storage/index.js";
-import { enqueueRasterProcessing, stopBoss } from "/app/apps/api/dist/apps/api/src/jobs/boss.js";
-import { env } from "/app/apps/api/dist/apps/api/src/lib/env.js";
-import { closeDb } from "/app/apps/api/dist/apps/api/src/db/client.js";
+} from "/app/dist/apps/api/src/storage/index.js";
+import { enqueueRasterProcessing, stopBoss } from "/app/dist/apps/api/src/jobs/boss.js";
+import { env } from "/app/dist/apps/api/src/lib/env.js";
+import { closeDb } from "/app/dist/apps/api/src/db/client.js";
 
 const gunzip = promisify(gunzipCallback);
 const [root, actorId, rasterArg] = process.argv.slice(2);
