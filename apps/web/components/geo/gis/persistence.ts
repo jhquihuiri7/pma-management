@@ -151,18 +151,6 @@ export async function createLayerRemote(mapId: string, args: CreateLayerArgs): P
   return manifest;
 }
 
-export async function updateLayerRemote(
-  mapId: string,
-  layerId: string,
-  patch: Partial<Pick<LayerManifest, "name" | "style" | "visible" | "zIndex">>
-): Promise<void> {
-  requirePersistedEntity<LayerManifest>(
-    await api.patch<unknown>(`${base(mapId)}/${layerId}`, patch),
-    "El servidor no confirmó los cambios de la capa",
-    layerId
-  );
-}
-
 export async function deleteLayerRemote(mapId: string, layerId: string): Promise<void> {
   requireOkReceipt(
     await api.delete<unknown>(`${base(mapId)}/${layerId}`),
@@ -249,18 +237,6 @@ const rasterBase = (mapId: string) => `/geo/api/maps/${mapId}/raster-layers`;
 
 export async function fetchRasterLayers(mapId: string): Promise<RasterLayerManifest[]> {
   return api.get<RasterLayerManifest[]>(rasterBase(mapId));
-}
-
-export async function updateRasterRemote(
-  mapId: string,
-  layerId: string,
-  patch: Partial<Pick<RasterLayerManifest, "name" | "opacity" | "visible" | "zIndex">>,
-): Promise<void> {
-  requirePersistedEntity<RasterLayerManifest>(
-    await api.patch<unknown>(`${rasterBase(mapId)}/${layerId}`, patch),
-    "El servidor no confirmó los cambios de la ortofoto",
-    layerId
-  );
 }
 
 export async function deleteRasterRemote(mapId: string, layerId: string): Promise<void> {
@@ -362,11 +338,15 @@ export function rasterTileUrl(mapId: string, layerId: string): string {
   return `${TILE_BASE}/geo/maps/${mapId}/raster-layers/${layerId}/tiles/{z}/{x}/{y}.png`;
 }
 
-/** Persist the current viewport (center [lat,lng] + zoom). Open to any geo user. */
-export async function saveViewport(mapId: string, center: [number, number], zoom: number): Promise<void> {
+/**
+ * Store the view a map opens with (center [lat,lng] + zoom), framed on the
+ * first layer loaded into an empty map. Users' later pans and zooms are not
+ * stored: the default view changes only by loading the map again.
+ */
+export async function saveFirstLayerView(mapId: string, center: [number, number], zoom: number): Promise<void> {
   requirePersistedEntity<{ id: string }>(
-    await api.patch<unknown>(`/geo/api/maps/${mapId}/viewport`, { center, zoom }),
-    "El servidor no confirmó la vista del mapa",
+    await api.patch<unknown>(`/geo/api/maps/${mapId}`, { center, zoom }),
+    "El servidor no confirmó la vista inicial del mapa",
     mapId
   );
 }

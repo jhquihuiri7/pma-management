@@ -19,8 +19,8 @@ const RASTER_STATUS: Record<RasterStatus, { text: string; color: string }> = {
 };
 
 // One orthophoto row: status badge, opacity (when ready), retry (on error).
-function RasterItem({ layer, readOnly, canDelete, workspaceMode, isFirst, isLast, busy = false, onChange, onRemove, onRetry, onMove }: {
-  layer: RasterLayer; readOnly?: boolean; canDelete?: boolean; busy?: boolean;
+function RasterItem({ layer, readOnly, canRestyle, canDelete, workspaceMode, isFirst, isLast, busy = false, onChange, onRemove, onRetry, onMove }: {
+  layer: RasterLayer; readOnly?: boolean; canRestyle?: boolean; canDelete?: boolean; busy?: boolean;
   workspaceMode?: boolean; isFirst: boolean; isLast: boolean;
   onChange: (l: RasterLayer) => void; onRemove: () => void; onRetry: () => void; onMove: (direction: number) => void;
 }) {
@@ -71,7 +71,7 @@ function RasterItem({ layer, readOnly, canDelete, workspaceMode, isFirst, isLast
         </div>
       )}
 
-      {ready && !readOnly && (
+      {ready && canRestyle && (
         <div className="layer-expand">
           <div className="style-section">
             <div className="style-label">Opacidad: {Math.round(layer.opacity * 100)}%</div>
@@ -485,8 +485,8 @@ function StyleEditor({ layer, onChange }: { layer: GisLayer; onChange: (l: GisLa
   );
 }
 
-function LayerItem({ layer, active, isFirst, isLast, readOnly, canDelete, workspaceMode, busy = false, onClick, onChange, onRemove, onMove }: {
-  layer: GisLayer; active: boolean; isFirst: boolean; isLast: boolean; readOnly?: boolean; canDelete?: boolean; busy?: boolean;
+function LayerItem({ layer, active, isFirst, isLast, readOnly, canRestyle, canDelete, workspaceMode, busy = false, onClick, onChange, onRemove, onMove }: {
+  layer: GisLayer; active: boolean; isFirst: boolean; isLast: boolean; readOnly?: boolean; canRestyle?: boolean; canDelete?: boolean; busy?: boolean;
   workspaceMode?: boolean;
   onClick: () => void; onChange: (l: GisLayer) => void; onRemove: () => void; onMove: (d: number) => void;
 }) {
@@ -498,8 +498,8 @@ function LayerItem({ layer, active, isFirst, isLast, readOnly, canDelete, worksp
 
   return (
     <div className={"layer-item" + (active ? " active" : "")} aria-busy={busy} style={{ opacity: busy ? 0.65 : 1 }}>
-      <div className={"layer-row layer-row-stacked" + (!readOnly ? " has-actions" : "")} onClick={() => { if (!busy) onClick(); }}>
-        {readOnly ? (
+      <div className={"layer-row layer-row-stacked" + (canRestyle ? " has-actions" : "")} onClick={() => { if (!busy) onClick(); }}>
+        {!canRestyle ? (
           <div className="drag layer-slot" aria-hidden="true" />
         ) : (
           <div className="drag" data-tip="Reordenar" onClick={(e) => e.stopPropagation()}>⋮⋮</div>
@@ -518,11 +518,11 @@ function LayerItem({ layer, active, isFirst, isLast, readOnly, canDelete, worksp
             {layer.workspaceSource?.mapTitle && <><span>•</span><span title={layer.workspaceSource.mapTitle}>{layer.workspaceSource.mapTitle}</span></>}
           </div>
         </div>
-        {!readOnly && (
+        {canRestyle && (
           <div className="layer-actions" onClick={(e) => e.stopPropagation()}>
             <button className="icon-btn" data-tip="Subir" disabled={busy || isFirst} onClick={() => onMove(-1)} style={{ opacity: busy || isFirst ? 0.4 : 1 }}>▲</button>
             <button className="icon-btn" data-tip="Bajar" disabled={busy || isLast} onClick={() => onMove(1)} style={{ opacity: busy || isLast ? 0.4 : 1 }}>▼</button>
-            {canDelete && (
+            {canDelete && !readOnly && (
               <button className="icon-btn" data-tip={workspaceMode ? "Quitar del Workspace" : "Eliminar"} disabled={busy} onClick={onRemove}><Trash2 size={13} /></button>
             )}
             <button className="icon-btn" data-tip={expanded ? "Cerrar" : "Estilos"} disabled={busy} onClick={() => setExpanded(!expanded)}>
@@ -532,7 +532,7 @@ function LayerItem({ layer, active, isFirst, isLast, readOnly, canDelete, worksp
         )}
       </div>
 
-      {!readOnly && !busy && expanded && (
+      {canRestyle && !busy && expanded && (
         <div className="layer-expand">
           <StyleEditor layer={layer} onChange={onChange} />
         </div>
@@ -542,7 +542,7 @@ function LayerItem({ layer, active, isFirst, isLast, readOnly, canDelete, worksp
 }
 
 export default function LayersPanel({
-  layers, activeId, onActive, onChange, onRemove, onMove, onOpenUpload, readOnly, canDelete,
+  layers, activeId, onActive, onChange, onRemove, onMove, onOpenUpload, readOnly, canRestyle = !readOnly, canDelete,
   rasterLayers = [], onRasterChange, onRasterRemove, onRasterRetry, onRasterMove, busyLayerIds, busyRasterIds, workspaceMode,
 }: {
   layers: GisLayer[];
@@ -552,7 +552,10 @@ export default function LayersPanel({
   onRemove: (id: string) => void;
   onMove: (id: string, dir: number) => void;
   onOpenUpload: () => void;
+  /** No content changes: upload, delete or retry. */
   readOnly?: boolean;
+  /** Visibility aside, may change style and order. In a saved map anyone may, for this tab only. */
+  canRestyle?: boolean;
   /** Delete buttons are gated separately: only ADMIN may delete layers. */
   canDelete?: boolean;
   workspaceMode?: boolean;
@@ -599,6 +602,7 @@ export default function LayersPanel({
             isFirst={idx === 0}
             isLast={idx === layers.length - 1}
             readOnly={readOnly}
+            canRestyle={canRestyle}
             canDelete={canDelete}
             workspaceMode={workspaceMode}
             busy={busyLayerIds?.has(layer.id)}
@@ -622,6 +626,7 @@ export default function LayersPanel({
               isFirst={index === 0}
               isLast={index === rasterLayers.length - 1}
               readOnly={readOnly}
+              canRestyle={canRestyle}
               canDelete={canDelete}
               workspaceMode={workspaceMode}
               busy={busyRasterIds?.has(r.id)}

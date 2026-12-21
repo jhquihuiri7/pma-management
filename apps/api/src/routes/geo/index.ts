@@ -4,16 +4,16 @@ import { extname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { authenticate, optionalAuthenticate, requireApp, requireRole } from "../../auth/middleware.js";
 import {
-  createMap, listMaps, getMapById, updateMap, updateMapViewport, deleteMap,
+  createMap, listMaps, getMapById, updateMap, deleteMap,
 } from "../../modules/geo/mapsModule.js";
 import {
-  listLayers, createLayer, updateLayer, deleteLayer, getLayerDataPath,
+  listLayers, createLayer, deleteLayer, getLayerDataPath,
   getLayerRevisionDataPath, getLayerCaptureSchema, updateLayerCaptureSchema,
   appendFeature, listLayerRevisions,
 } from "../../modules/geo/layersModule.js";
 import { open } from "node:fs/promises";
 import {
-  listRasterLayers, createRasterLayer, updateRasterLayer, deleteRasterLayer, getProcessedCogPath,
+  listRasterLayers, createRasterLayer, deleteRasterLayer, getProcessedCogPath,
   resetRasterForRetry, markRasterError, compensateRasterLayerCreation,
 } from "../../modules/geo/rasterLayersModule.js";
 import { enqueueRasterProcessing } from "../../jobs/boss.js";
@@ -190,13 +190,12 @@ export async function geoRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  // Save the remembered viewport. Any logged-in geo user (incl. VIEWER) may call
-  // this; public visitors do not persist viewport (the web app skips the call).
-  app.patch("/maps/:id/viewport", { preHandler: [authenticate, requireApp("geo")] }, async (req) => {
-    const { id } = mapParamsSchema.parse(req.params);
-    const body = viewportSchema.parse(req.body);
-    return updateMapViewport(id, req.user!.sub, body.center, body.zoom);
-  });
+  // How a map looks (pan/zoom, layer visibility, style, order, raster
+  // opacity) is no longer stored from the screen: it lasts until the page is
+  // reloaded, and the default changes only by loading the map again or by a
+  // script. The web app stopped calling these; a tab opened before that deploy
+  // still does, and is told to reload instead of rewriting the map for all.
+  app.patch("/maps/:id/viewport", viewNotStored);
 
   // ── Layers (GIS visualizer) ──────────────────────────────────────────────
   app.get("/maps/:id/layers", async (req, reply) => {
@@ -333,11 +332,7 @@ export async function geoRoutes(app: FastifyInstance) {
     return { ...layer, persisted: true };
   });
 
-  app.patch("/maps/:id/layers/:layerId", { preHandler: geoEditor }, async (req) => {
-    const { id, layerId } = layerParamsSchema.parse(req.params);
-    const body = updateLayerSchema.parse(req.body);
-    return updateLayer(id, layerId, req.user!.sub, body);
-  });
+  app.patch("/maps/:id/layers/:layerId", viewNotStored);
 
   app.get("/maps/:id/layers/:layerId/schema", { preHandler: adminOnly }, async (req) => {
     const { id, layerId } = layerParamsSchema.parse(req.params);
@@ -638,11 +633,7 @@ export async function geoRoutes(app: FastifyInstance) {
     }
   });
 
-  app.patch("/maps/:id/raster-layers/:layerId", { preHandler: geoEditor }, async (req) => {
-    const { id, layerId } = layerParamsSchema.parse(req.params);
-    const body = updateRasterSchema.parse(req.body);
-    return updateRasterLayer(id, layerId, req.user!.sub, body);
-  });
+  app.patch("/maps/:id/raster-layers/:layerId", viewNotStored);
 
   app.delete("/maps/:id/raster-layers/:layerId", { preHandler: adminOnly }, async (req) => {
     const { id, layerId } = layerParamsSchema.parse(req.params);
@@ -671,20 +662,12 @@ const mapAccessSchema = z.object({
   userIds: z.array(z.string().uuid()).max(500).optional(),
 }).strict();
 
-const viewportSchema = z.object({
-  center: z.tuple([
-    z.number().finite().min(-90).max(90),
-    z.number().finite().min(-180).max(180),
-  ]),
-  zoom: z.number().int().min(0).max(22),
-}).strict();
-
-const updateLayerSchema = z.object({
-  name: z.string().trim().min(1).max(200).optional(),
-  style: z.record(z.unknown()).optional(),
-  visible: z.boolean().optional(),
-  zIndex: z.number().int().min(-10_000).max(10_000).optional(),
-}).strict().refine((body) => Object.keys(body).length > 0, "Debes enviar al menos un campo");
+async function viewNotStored(): Promise<never> {
+  throw new HttpError(
+    410,
+    "La vista del mapa ya no se guarda: los cambios duran hasta recargar. Recarga la página para usar la versión nueva del Geoportal.",
+  );
+}
 
 const attributePrimitiveSchema = z.union([z.string(), z.number().finite(), z.boolean()]);
 const derivedFieldSchema = z.discriminatedUnion("kind", [
@@ -790,13 +773,6 @@ const visualizationCreateSchema = visualizationBaseSchema;
 // bypassed with a partial patch that leaves an invalid role/type combination.
 const visualizationUpdateSchema = visualizationBaseSchema;
 const visualizationOrderSchema = z.object({ ids: z.array(z.string().uuid()).max(20) }).strict();
-
-const updateRasterSchema = z.object({
-  name: z.string().trim().min(1).max(200).optional(),
-  opacity: z.number().min(0).max(1).optional(),
-  visible: z.boolean().optional(),
-  zIndex: z.number().int().min(-10_000).max(10_000).optional(),
-}).strict().refine((body) => Object.keys(body).length > 0, "Debes enviar al menos un campo");
 
 function parseJsonField<T>(value: string | undefined, field: string, fallback: T): unknown {
   if (value === undefined) return fallback;

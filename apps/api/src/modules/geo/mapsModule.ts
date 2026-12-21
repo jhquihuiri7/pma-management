@@ -76,25 +76,6 @@ export async function updateMap(id: string, actorId: string, updates: Partial<Ge
   });
 }
 
-/** Lightweight viewport save — usable by any geo user (no ADMIN required). */
-export async function updateMapViewport(
-  id: string,
-  actorId: string,
-  center: [number, number],
-  zoom: number,
-) {
-  return getDb().transaction(async (tx) => {
-    await lockAndAssertGeoEditor(tx, actorId);
-    const [row] = await tx
-      .update(geoMaps)
-      .set({ centerLat: center[0], centerLng: center[1], zoom, updatedAt: new Date() })
-      .where(eq(geoMaps.id, id))
-      .returning();
-    if (!row) throw NotFound("Map not found");
-    return rowToApi(row);
-  });
-}
-
 export async function deleteMap(id: string, actorId: string) {
   await getDb().transaction(async (tx) => {
     await lockAndAssertGeoAdmin(tx, actorId);

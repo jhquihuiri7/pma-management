@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { closeDb, getDb, getPool } from "../db/client.js";
 import { geoMaps } from "../db/schema/geo.js";
 import { userApps, users } from "../db/schema/shared.js";
-import { updateMapViewport } from "../modules/geo/mapsModule.js";
+import { updateMap } from "../modules/geo/mapsModule.js";
 import { AUTHORIZATION_MUTATION_LOCK } from "../modules/shared/authorizationLock.js";
 import { deleteManagedUser } from "../modules/shared/usersModule.js";
 
@@ -70,7 +70,7 @@ test(
       });
 
       // Hold a SHARE lock so the revocation owns the advisory lock but cannot
-      // yet delete the actor. The viewport write must wait behind that lock and
+      // yet delete the actor. The map write must wait behind that lock and
       // re-read authorization only after revocation commits.
       await blocker.query("begin");
       blockerOpen = true;
@@ -78,7 +78,7 @@ test(
       revocationPromise = outcome(deleteManagedUser(actorId, "geo", adminId));
       await waitUntilAuthorizationLockIsHeld();
 
-      writePromise = outcome(updateMapViewport(mapId, actorId, [1, 2], 12));
+      writePromise = outcome(updateMap(mapId, actorId, { center: [1, 2], zoom: 12 }));
       const stateBeforeRelease = await Promise.race([
         writePromise.then(() => "settled" as const),
         pause(300).then(() => "pending" as const),

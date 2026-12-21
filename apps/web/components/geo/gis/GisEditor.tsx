@@ -27,9 +27,9 @@ import SymbolSwatch from "./SymbolSwatch";
 import { toDMS, toUTM, formatUTM, inspectPoint as inspectLayersAt, formatDistance, type PointHit } from "./geo-point";
 import { BASEMAPS, BASEMAP_PREVIEWS } from "./gis-data";
 import {
-  fetchLayers, fetchLayerData, createLayerRemote, updateLayerRemote, deleteLayerRemote,
-  saveViewport, bboxOf, humanSize, type LayerManifest,
-  fetchRasterLayers, rasterTileUrl, updateRasterRemote, deleteRasterRemote, retryRasterRemote,
+  fetchLayers, fetchLayerData, createLayerRemote, deleteLayerRemote,
+  saveFirstLayerView, bboxOf, humanSize, type LayerManifest,
+  fetchRasterLayers, rasterTileUrl, deleteRasterRemote, retryRasterRemote,
   type RasterLayerManifest,
 } from "./persistence";
 import type { AddLayerInput, AddLayerResult, GisGeometry, GisLayer, GisTool, RasterLayer, IdentifyInfo, FocusFeature, LayerStyle } from "./types";
@@ -56,11 +56,6 @@ const MapExportBuilder = dynamic(
     ),
   },
 );
-
-type DeferredWrite = {
-  timer: ReturnType<typeof setTimeout>;
-  run: () => Promise<void>;
-};
 
 function manifestToLayer(m: LayerManifest, geojson: FeatureCollection): GisLayer {
   return {
@@ -187,18 +182,19 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
   const rasterActionIdsRef = useRef(new Set<string>());
   const rasterPollInFlightRef = useRef(false);
   const rasterPollErrorShownRef = useRef(false);
-  const deferredWrites = useRef<Record<string, DeferredWrite>>({});
-  const latestWriteVersion = useRef<Record<string, number>>({});
-  const writeQueues = useRef<Record<string, Promise<void>>>({});
   const pendingWriteCount = useRef(0);
   const failedWriteKeys = useRef(new Set<string>());
-  const confirmedLayers = useRef(new Map<string, GisLayer>());
-  const confirmedRasters = useRef(new Map<string, RasterLayer>());
   const mountedRef = useRef(true);
   // Auto-fit happens once (first layer of an empty map); a remembered viewport
   // or any user pan/zoom disables it so the view is never yanked around.
   const hasAutoFitted = useRef(false);
+  // Content edits (upload, delete, schema, features) need the GEO grant.
   const canMutate = (isWorkspace || canEdit) && hydrated && hydrationError === null;
+  // How a saved map looks (visibility, style, order, zoom) is never written
+  // back: anyone, the public included, may change it for this tab only, and a
+  // reload shows the map as it was loaded. The default view changes only by
+  // loading the map again or by a script.
+  const canRestyle = isWorkspace ? canMutate : hydrated;
   const markWorkspaceDirty = useCallback(() => {
     if (!isWorkspace) return;
     workspaceDirtyRef.current = true;
@@ -218,96 +214,21 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
 
   const refreshSaveState = useCallback(() => {
     if (!mountedRef.current) return;
-    if (pendingWriteCount.current > 0 || Object.keys(deferredWrites.current).length > 0) setSaveState("saving");
+    if (pendingWriteCount.current > 0) setSaveState("saving");
     else if (failedWriteKeys.current.size > 0) setSaveState("error");
     else setSaveState("saved");
   }, []);
 
-  const runQueuedWrite = useCallback(async (
-    key: string,
-    operation: () => Promise<void>
-  ) => {
-    pendingWriteCount.current += 1;
-    refreshSaveState();
-    const previous = writeQueues.current[key] ?? Promise.resolve();
-    const queued = previous.catch(() => undefined).then(operation);
-    writeQueues.current[key] = queued;
-    try {
-      await queued;
-      failedWriteKeys.current.delete(key);
-    } catch (error) {
-      failedWriteKeys.current.add(key);
-      throw error;
-    } finally {
-      pendingWriteCount.current = Math.max(0, pendingWriteCount.current - 1);
-      if (writeQueues.current[key] === queued) delete writeQueues.current[key];
-      refreshSaveState();
-    }
-  }, [refreshSaveState]);
-
-  const scheduleDeferredWrite = useCallback((
-    key: string,
-    delayMs: number,
-    operation: (version: number) => Promise<void>,
-  ) => {
-    const previous = deferredWrites.current[key];
-    if (previous) clearTimeout(previous.timer);
-    const version = (latestWriteVersion.current[key] ?? 0) + 1;
-    latestWriteVersion.current[key] = version;
-    const run = () => operation(version);
-    // Critical metadata is started synchronously. React does not await effect
-    // cleanup during client-side navigation, so leaving it only in a debounce
-    // timer can discard the user's last edit before any request exists.
-    if (delayMs <= 0) {
-      if (previous) delete deferredWrites.current[key];
-      refreshSaveState();
-      void run().catch(() => undefined);
-      return;
-    }
-    const timer = setTimeout(() => {
-      if (deferredWrites.current[key]?.timer === timer) {
-        delete deferredWrites.current[key];
-      }
-      refreshSaveState();
-      void run().catch(() => undefined);
-    }, delayMs);
-    deferredWrites.current[key] = { timer, run };
-    refreshSaveState();
-  }, [refreshSaveState]);
-
-  const flushDeferredWrites = useCallback(async () => {
-    const scheduled = Object.entries(deferredWrites.current);
-    for (const [key, entry] of scheduled) {
-      clearTimeout(entry.timer);
-      if (deferredWrites.current[key] === entry) delete deferredWrites.current[key];
-    }
-    refreshSaveState();
-    const scheduledResults = await Promise.allSettled(scheduled.map(([, entry]) => entry.run()));
-    const queuedResults = await Promise.allSettled(Object.values(writeQueues.current));
-    const failure = [...scheduledResults, ...queuedResults].find((result) => result.status === "rejected");
-    if (failure?.status === "rejected") throw failure.reason;
-  }, [refreshSaveState]);
-
-  const handleViewportChange = useCallback((center: [number, number], zoom: number) => {
+  // Panning and zooming a saved map is not stored (see canRestyle).
+  const handleViewportChange = useCallback(() => {
     hasAutoFitted.current = true; // the view is now user/remembered-controlled
-    if (isWorkspace) {
-      if (suppressWorkspaceViewportDirtyRef.current) {
-        suppressWorkspaceViewportDirtyRef.current = false;
-      } else {
-        markWorkspaceDirty();
-      }
-      return;
+    if (!isWorkspace) return;
+    if (suppressWorkspaceViewportDirtyRef.current) {
+      suppressWorkspaceViewportDirtyRef.current = false;
+    } else {
+      markWorkspaceDirty();
     }
-    if (!mapId || !canMutate) return; // public/read-only users don't persist viewport
-    scheduleDeferredWrite("viewport", 0, async () => {
-      try {
-        await runQueuedWrite("viewport", () => saveViewport(mapId, center, zoom));
-      } catch (error) {
-        toast.error(apiErrorMessage(error, "No se pudo guardar la vista del mapa"));
-        throw error;
-      }
-    });
-  }, [mapId, canMutate, isWorkspace, markWorkspaceDirty, runQueuedWrite, scheduleDeferredWrite]);
+  }, [isWorkspace, markWorkspaceDirty]);
 
   // Load persisted layers for this map (so the editor doesn't start from zero).
   useEffect(() => {
@@ -351,7 +272,6 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
           }
         }));
         if (!cancelled) {
-          confirmedLayers.current = new Map(built.map((layer) => [layer.id, layer]));
           setActiveLayerId(built[0]?.id ?? null);
           setLoadProgress(null);
         }
@@ -359,7 +279,6 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
         if (!cancelled) {
           const builtRasters = rasters.map((m) => manifestToRaster(m, mapId));
           rasterLayersRef.current = builtRasters;
-          confirmedRasters.current = new Map(builtRasters.map((raster) => [raster.id, raster]));
           setRasterLayers(builtRasters);
           if (rasters.some((r) => r.status === "processed")) hasAutoFitted.current = true;
           if (failed.length) {
@@ -390,41 +309,10 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
     return () => clearTimeout(t);
   }, [canMutate, isWorkspace]);
 
-  // Debounced metadata save (style/visibility/name/order) for a persisted layer.
-  const scheduleSave = useCallback((layer: GisLayer) => {
-    if (!mapId || !canMutate || !layer.persisted) return;
-    const key = `vector:${layer.id}`;
-    scheduleDeferredWrite(key, 0, async (version) => {
-      try {
-        await runQueuedWrite(key, () => updateLayerRemote(mapId, layer.id, {
-          name: layer.name, style: layer.style, visible: layer.visible, zIndex: layer.zIndex,
-        }));
-        confirmedLayers.current.set(layer.id, layer);
-      } catch (error) {
-        if (latestWriteVersion.current[key] === version) {
-          const confirmed = confirmedLayers.current.get(layer.id);
-          if (confirmed && mountedRef.current) {
-            setLayers((current) => {
-              const rolledBack = current.map((item) => item.id === layer.id ? confirmed : item);
-              layersRef.current = rolledBack;
-              return rolledBack;
-            });
-          }
-        }
-        toast.error(apiErrorMessage(error, `No se pudo guardar la capa ${layer.name}`));
-        throw error;
-      }
-    });
-  }, [mapId, canMutate, runQueuedWrite, scheduleDeferredWrite]);
-
   useEffect(() => {
     mountedRef.current = true;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (
-        pendingWriteCount.current === 0 &&
-        Object.keys(deferredWrites.current).length === 0 &&
-        !(isWorkspace && workspaceDirtyRef.current)
-      ) return;
+      if (pendingWriteCount.current === 0 && !(isWorkspace && workspaceDirtyRef.current)) return;
       event.preventDefault();
       event.returnValue = "";
     };
@@ -432,14 +320,8 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
     return () => {
       mountedRef.current = false;
       window.removeEventListener("beforeunload", warnBeforeUnload);
-      // Requests for critical edits start synchronously, so a client-side route
-      // change cannot discard a still-unscheduled debounce. Let already-started
-      // queues finish and surface any exceptional failure to diagnostics.
-      void flushDeferredWrites().catch((error) => {
-        console.error("No se pudieron completar las escrituras GIS al desmontar", error);
-      });
     };
-  }, [flushDeferredWrites, isWorkspace]);
+  }, [isWorkspace]);
 
   useEffect(() => {
     if (!mapInstance) return;
@@ -490,8 +372,6 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
         size: humanSize(result.sizeBytes),
       } : layer);
       layersRef.current = next;
-      const updated = next.find((layer) => layer.id === captureLayer.id);
-      if (updated) confirmedLayers.current.set(updated.id, updated);
       return next;
     });
     setCaptureGeometry(null);
@@ -508,8 +388,6 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
         dataRevision: manifest.dataRevision,
       } : layer);
       layersRef.current = next;
-      const updated = next.find((layer) => layer.id === manifest.id);
-      if (updated) confirmedLayers.current.set(updated.id, updated);
       return next;
     });
   };
@@ -533,6 +411,20 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
       }
     };
 
+    // The first layer of an empty map sets the view the map opens with. That is
+    // part of loading the map; later pans and zooms are never stored.
+    const saveInitialView = () => {
+      if (!mapId || !wasEmpty || rasterLayersRef.current.length > 0 || !mapInstance || !bbox) return;
+      const [minX, minY, maxX, maxY] = bbox;
+      const padX = (maxX - minX) * 0.1;
+      const padY = (maxY - minY) * 0.1;
+      const fit = mapInstance.getBoundsZoom([[minY - padY, minX - padX], [maxY + padY, maxX + padX]]);
+      const zoom = Number.isFinite(fit) ? Math.max(3, Math.min(16, Math.floor(fit))) : 12;
+      void saveFirstLayerView(mapId, [(minY + maxY) / 2, (minX + maxX) / 2], zoom).catch((error) => {
+        toast.error(apiErrorMessage(error, "La capa se guardó, pero no la vista inicial del mapa"));
+      });
+    };
+
     // Persist to the server/NAS when we have a real map id.
     if (mapId) {
       const createKey = "vector:create";
@@ -547,7 +439,6 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
           sourceFile: ds.sourceFile,
         });
         const layer = manifestToLayer(manifest, ds.geojson);
-        confirmedLayers.current.set(layer.id, layer);
         setLayers((prev) => {
           const next = [layer, ...prev];
           layersRef.current = next;
@@ -556,6 +447,7 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
         setActiveLayerId(layer.id);
         failedWriteKeys.current.delete(createKey);
         maybeAutoFit();
+        saveInitialView();
         return { persisted: true, id: manifest.id };
       } catch (error) {
         failedWriteKeys.current.add(createKey);
@@ -592,7 +484,6 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
       return updated;
     });
     markWorkspaceDirty();
-    scheduleSave(next);
   };
 
   const removeLayer = async (id: string) => {
@@ -617,17 +508,7 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
     deletingLayerIdsRef.current.add(id);
     setDeletingLayerIds(new Set(deletingLayerIdsRef.current));
     try {
-      const key = `vector:${id}`;
-      const deferred = deferredWrites.current[key];
-      if (deferred) {
-        clearTimeout(deferred.timer);
-        delete deferredWrites.current[key];
-      }
-      latestWriteVersion.current[key] = (latestWriteVersion.current[key] ?? 0) + 1;
-      refreshSaveState();
-      await writeQueues.current[key]?.catch(() => undefined);
       await deleteLayerRemote(mapId, id);
-      confirmedLayers.current.delete(id);
       setLayers((prev) => {
         const next = prev.filter((l) => l.id !== id);
         layersRef.current = next;
@@ -655,12 +536,11 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
         deletingLayerIdsRef.current.has(prev[newIdx].id)
       ) return prev;
       const next = [...prev];
-      // Swap positions and their z-index so the new stacking order persists.
+      // Swap positions and their z-index so the stacking order follows (this tab only).
       const a = { ...next[idx] }, b = { ...next[newIdx] };
       const az = a.zIndex, bz = b.zIndex;
       a.zIndex = bz; b.zIndex = az;
       next[idx] = b; next[newIdx] = a;
-      if (mapId) { scheduleSave(a); scheduleSave(b); }
       layersRef.current = next;
       return next;
     });
@@ -670,7 +550,6 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
   const handleRasterUploaded = (m: RasterLayerManifest) => {
     if (!mapId) return;
     const raster = manifestToRaster(m, mapId);
-    confirmedRasters.current.set(raster.id, raster);
     setRasterLayers((prev) => {
       const next = [raster, ...prev.filter((r) => r.id !== m.id)];
       rasterLayersRef.current = next;
@@ -686,32 +565,6 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
       return updated;
     });
     markWorkspaceDirty();
-    if (!mapId || !canMutate) return;
-    if (next.status === "deleting") return;
-    const key = `raster:${next.id}`;
-    scheduleDeferredWrite(key, 0, async (version) => {
-      try {
-        await runQueuedWrite(key, () => updateRasterRemote(mapId, next.id, {
-          name: next.name, opacity: next.opacity, visible: next.visible, zIndex: next.zIndex,
-        }));
-        confirmedRasters.current.set(next.id, next);
-      } catch (error) {
-        if (latestWriteVersion.current[key] === version) {
-          const confirmed = confirmedRasters.current.get(next.id);
-          if (confirmed && mountedRef.current) {
-            setRasterLayers((current) => {
-              const rolledBack = current.map((item) => item.id === next.id
-                ? { ...item, name: confirmed.name, opacity: confirmed.opacity, visible: confirmed.visible, zIndex: confirmed.zIndex }
-                : item);
-              rasterLayersRef.current = rolledBack;
-              return rolledBack;
-            });
-          }
-        }
-        toast.error(apiErrorMessage(error, `No se pudo guardar la ortofoto ${next.name}`));
-        throw error;
-      }
-    });
   };
 
   const removeRaster = async (id: string) => {
@@ -731,17 +584,7 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
     setBusyRasterIds(new Set(rasterActionIdsRef.current));
     setRasterLayers((current) => current.map((r) => r.id === id ? { ...r, status: "deleting" } : r));
     try {
-      const key = `raster:${id}`;
-      const deferred = deferredWrites.current[key];
-      if (deferred) {
-        clearTimeout(deferred.timer);
-        delete deferredWrites.current[key];
-      }
-      latestWriteVersion.current[key] = (latestWriteVersion.current[key] ?? 0) + 1;
-      refreshSaveState();
-      await writeQueues.current[key]?.catch(() => undefined);
       await deleteRasterRemote(mapId, id);
-      confirmedRasters.current.delete(id);
       setRasterLayers((current) => {
         const next = current.filter((r) => r.id !== id);
         rasterLayersRef.current = next;
@@ -1113,17 +956,12 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
       ).slice(0, 8)
     : [];
 
-  const handleBackClick = async (event: React.MouseEvent<HTMLAnchorElement>) => {
+  const handleBackClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (!backHref) return;
     event.preventDefault();
     if (isWorkspace && workspaceDirtyRef.current &&
       !window.confirm("El Workspace tiene cambios sin descargar. ¿Deseas salir de todas formas?")) return;
-    try {
-      await flushDeferredWrites();
-      window.location.assign(backHref);
-    } catch {
-      toast.error("No se puede salir mientras haya cambios que no pudieron guardarse.");
-    }
+    window.location.assign(backHref);
   };
 
   return (
@@ -1132,7 +970,7 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
       <div className="topbar">
         <div className="brand">
           {backHref && (
-            <a className="brand-back" href={backHref} data-tip="Volver al mapa" onClick={(event) => void handleBackClick(event)}>
+            <a className="brand-back" href={backHref} data-tip="Volver al mapa" onClick={handleBackClick}>
               <ArrowLeft size={14} /> Volver
             </a>
           )}
@@ -1267,6 +1105,7 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
         onMove={moveLayer}
         onOpenUpload={() => setShowUpload(true)}
         readOnly={!canMutate}
+        canRestyle={canRestyle}
         canDelete={isWorkspace || canDelete}
         workspaceMode={isWorkspace}
         busyLayerIds={deletingLayerIds}
@@ -1403,12 +1242,18 @@ export default function GisEditor({ geoMap, mapId, mapTitle, backHref, initialCe
         )}
         {mapId && (
           <>
-            <span>
-              {saveState === "saving" ? "Guardando…"
-                : saveState === "saved" ? "Guardado ✓"
-                : saveState === "error" ? "Error al guardar"
-                : "Cargando estado…"}
-            </span>
+            {saveState === "saved" && !isWorkspace ? (
+              <span title="Encender o apagar capas, estilos, orden y zoom valen solo en esta pestaña: al recargar, el mapa vuelve a su vista predeterminada">
+                Vista temporal · se restablece al recargar
+              </span>
+            ) : (
+              <span>
+                {saveState === "saving" ? "Guardando…"
+                  : saveState === "saved" ? "Guardado ✓"
+                  : saveState === "error" ? "Error al guardar"
+                  : "Cargando estado…"}
+              </span>
+            )}
             <span className="sep">|</span>
           </>
         )}
