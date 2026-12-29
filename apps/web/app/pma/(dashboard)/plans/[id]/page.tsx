@@ -60,6 +60,7 @@ import {
   DIRECCION_OPTIONS,
   canonicalOption,
 } from "@/lib/planItemConstants";
+import BotonReporteria from "@/components/pma/BotonReporteria";
 import { NotifyPendingDialog } from "@/components/pma/NotifyPendingDialog";
 import { ActionPlanDialog } from "@/components/pma/ActionPlanDialog";
 import {
@@ -1205,6 +1206,7 @@ export default function PlanDetailPage() {
                   Plan de Acción activo
                 </span>
               )}
+              <BotonReporteria planId={plan.id} nombre={plan.title} size="sm" />
               {canEdit && (
                 <Button
                   size="sm"

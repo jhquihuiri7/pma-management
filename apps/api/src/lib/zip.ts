@@ -1,4 +1,5 @@
 import { Readable } from "node:stream";
+import { deflateRawSync } from "node:zlib";
 
 type ZipEntry = {
   name: string;
@@ -45,28 +46,30 @@ function ensureUint32(value: number, label: string) {
   if (value > 0xffffffff) throw new Error(`${label} is too large for ZIP32`);
 }
 
-export function createZip(entries: ZipEntry[]): Buffer {
+/** `compress` deflates every entry; the default stores them as they are. */
+export function createZip(entries: ZipEntry[], { compress = false } = {}): Buffer {
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
   let offset = 0;
 
   for (const entry of entries) {
     const name = Buffer.from(entry.name, "utf8");
-    const data = entry.data;
-    ensureUint32(data.length, entry.name);
-    const crc = crc32(data);
+    ensureUint32(entry.data.length, entry.name);
+    const crc = crc32(entry.data);
+    const data = compress ? deflateRawSync(entry.data) : entry.data;
+    const method = compress ? 8 : 0;
     const { time, date } = dosDateTime(entry.modifiedAt ?? new Date());
 
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0x0800, 6);
-    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(method, 8);
     local.writeUInt16LE(time, 10);
     local.writeUInt16LE(date, 12);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(data.length, 22);
+    local.writeUInt32LE(entry.data.length, 22);
     local.writeUInt16LE(name.length, 26);
     local.writeUInt16LE(0, 28);
     localParts.push(local, name, data);
@@ -76,12 +79,12 @@ export function createZip(entries: ZipEntry[]): Buffer {
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0x0800, 8);
-    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(method, 10);
     central.writeUInt16LE(time, 12);
     central.writeUInt16LE(date, 14);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
+    central.writeUInt32LE(entry.data.length, 24);
     central.writeUInt16LE(name.length, 28);
     central.writeUInt16LE(0, 30);
     central.writeUInt16LE(0, 32);

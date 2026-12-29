@@ -10,6 +10,7 @@ import { pmaActionPlanRoutes } from "./actionPlan.js";
 import { pmaFormatsRoutes } from "./formats.js";
 import { pmaUsersRoutes } from "./users.js";
 import { pmaDownloadRoutes } from "./download.js";
+import { pmaReporteriaRoutes } from "./reporteria.js";
 import { authenticate, requireApp, requireRole } from "../../auth/middleware.js";
 
 export async function pmaRoutes(app: FastifyInstance) {
@@ -27,4 +28,5 @@ export async function pmaRoutes(app: FastifyInstance) {
   await app.register(pmaFormatsRoutes, { prefix: "/formats" });
   await app.register(pmaUsersRoutes, { prefix: "/users" });
   await app.register(pmaDownloadRoutes, { prefix: "/download" });
+  await app.register(pmaReporteriaRoutes, { prefix: "/reporteria" });
 }

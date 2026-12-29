@@ -20,6 +20,7 @@ import { Plus, ArrowRight, Pencil, Map } from "lucide-react";
 import { toast } from "sonner";
 import { Plan, PMA_PLAN_TIPO_VALUES, PLAN_FASE_VALUES, PLAN_REPORTE_VALUES, PMA_PLAN_ESTADO_VALUES } from "@/types";
 import { formatDateOnly } from "@/lib/dateOnly";
+import BotonReporteria from "@/components/pma/BotonReporteria";
 
 export default function PlansPage() {
   const { user: session} = useAuth();
@@ -138,6 +139,8 @@ export default function PlansPage() {
             </p>
           </div>
 
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+        {plans.length > 0 && <BotonReporteria />}
         {isAdmin && (
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger render={<Button className="border border-white/40 bg-white text-teal-800 shadow-lg hover:bg-teal-50" />}>
@@ -280,6 +283,7 @@ export default function PlansPage() {
             </DialogContent>
           </Dialog>
         )}
+        </div>
         </div>
       </div>
 

@@ -137,6 +137,17 @@ export async function pmaEvidencesRoutes(app: FastifyInstance) {
     return updateEvidenceValidation(id, body.status, u.adminId, u.sub, body.comment);
   });
 
+  // Target of the links in the Excel report: the page that opens the file
+  // resolves it by id, so a link keeps working whatever the storage path is.
+  app.get("/:id", async (req) => {
+    const { id } = evidenceParamsSchema.parse(req.params);
+    const evidence = await getEvidenceById(id);
+    if (!evidence || !(await canUserAccessEvidence(evidence, req.user!))) {
+      throw NotFound("La evidencia no existe o no tienes acceso a ella");
+    }
+    return evidence;
+  });
+
   // Editing metadata is scoped like deletion: ADMINs any evidence, REPORTERs
   // their own uploads, VIEWERs evidence within their assigned plans.
   app.patch("/:id", { preHandler: requireRole("ADMIN", "REPORTER", "VIEWER") }, async (req) => {
