@@ -66,6 +66,8 @@ next-env.d.ts
 /datos-observatorio/
 *.zip
 /WhatsApp Video *.mp4
+# Visor 3D original del módulo Gemelo: no se publica
+/Modelamiento Hidraulico 3D*.html
 
 # RustGIS: directorio de trabajo de infra/rustgis/build.sh
 infra/rustgis/.build/

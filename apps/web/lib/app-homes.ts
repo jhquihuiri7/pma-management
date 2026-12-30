@@ -21,4 +21,5 @@ export const APP_HOME: Readonly<Record<AppKey, string>> = {
   simat: "/simat",
   coe_reporte: "/coe-reporte/tablero",
   observatorio: "/observatorio",
+  gemelo: "/gemelo",
 };

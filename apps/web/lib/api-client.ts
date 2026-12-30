@@ -79,7 +79,8 @@ function apiUrl(input: string): string {
     input.startsWith("/protocolo-limpieza/") ||
     input.startsWith("/simat/") ||
     input.startsWith("/coe-reporte/") ||
-    input.startsWith("/observatorio/")
+    input.startsWith("/observatorio/") ||
+    input.startsWith("/gemelo/")
   ) {
     return `${BASE_URL}${input}`;
   }

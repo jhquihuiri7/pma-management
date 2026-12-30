@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Leaf, Shield, LogOut, Map, Users, Siren, Target, Home, LifeBuoy, CloudRain, ClipboardCheck, LineChart } from "lucide-react";
+import { Leaf, Shield, LogOut, Map, Users, Siren, Target, Home, LifeBuoy, CloudRain, ClipboardCheck, LineChart, Mountain } from "lucide-react";
 import { IconoLluvia } from "@/components/protocolo-limpieza/IconoLluvia";
 import { useAuth } from "@/lib/auth-context";
 import { APP_HOME } from "@/lib/app-homes";
@@ -119,6 +119,16 @@ const SUBSYSTEM_APPS = [
     color: "text-indigo-700",
     border: "border-indigo-200 hover:border-indigo-400",
     bg: "hover:bg-indigo-50",
+  },
+  {
+    key: "gemelo",
+    label: "Gemelo Galápagos",
+    description: "Lluvia, escorrentía e inundación de las islas en 3D. Estimación sin calibrar.",
+    href: APP_HOME.gemelo,
+    icon: Mountain,
+    color: "text-emerald-700",
+    border: "border-emerald-200 hover:border-emerald-400",
+    bg: "hover:bg-emerald-50",
   },
 ] as const;
 
