@@ -32,7 +32,7 @@ def html(cambio=lambda a: None):
         cambio(a)
         pagina = f"<script>window.ATLAS={json.dumps(a)};</script>".encode()
         partes.append(f'<script type="application/octet-stream" id="datos-{i}">'
-                      f"{base64.b64encode(gzip.compress(pagina)).decode()}</script>")
+                      f"{base64.b64encode(gzip.compress(pagina, mtime=0)).decode()}</script>")
     return "".join(partes)
 
 
